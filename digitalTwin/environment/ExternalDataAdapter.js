@@ -20,83 +20,228 @@ export const FALLBACK_SOLAR_RAYS_GEOJSON = {
   features: [],
 };
 
+// Metre cinsinden ofsetleri gerçek coğrafi koordinata çevirir (zoom seviyesinden bağımsız sabit mesafe)
+function offsetMetersToLngLat(lng, lat, eastMeters, northMeters) {
+  const mPerDegLat = 110540;
+  const mPerDegLng = 111320 * Math.cos((lat * Math.PI) / 180) || 83000;
+  return [
+    Number((lng + eastMeters / mPerDegLng).toFixed(6)),
+    Number((lat + northMeters / mPerDegLat).toFixed(6)),
+  ];
+}
+
 export function createDirectionalRayCoords(
   lng,
   lat,
   bearingDeg,
-  lengthDeg = 0.0028,
-  perpOffsetDeg = 0
+  lengthMeters = 300,
+  perpOffsetMeters = 0
 ) {
   const rad = (Number(bearingDeg || 45) * Math.PI) / 180;
   const perpRad = rad + Math.PI / 2;
-  const half = lengthDeg / 2;
+  const halfM = lengthMeters / 2;
 
-  const shiftLng = Math.sin(perpRad) * perpOffsetDeg;
-  const shiftLat = Math.cos(perpRad) * perpOffsetDeg;
+  const shiftEast = Math.sin(perpRad) * perpOffsetMeters;
+  const shiftNorth = Math.cos(perpRad) * perpOffsetMeters;
 
-  const dx = Math.sin(rad) * half;
-  const dy = Math.cos(rad) * half;
+  const dxEast = Math.sin(rad) * halfM;
+  const dyNorth = Math.cos(rad) * halfM;
 
   return [
-    [
-      Number((lng + shiftLng - dx).toFixed(6)),
-      Number((lat + shiftLat - dy).toFixed(6)),
-    ],
-    [
-      Number((lng + shiftLng + dx).toFixed(6)),
-      Number((lat + shiftLat + dy).toFixed(6)),
-    ],
+    offsetMetersToLngLat(lng, lat, shiftEast - dxEast, shiftNorth - dyNorth),
+    offsetMetersToLngLat(lng, lat, shiftEast + dxEast, shiftNorth + dyNorth),
   ];
 }
 
-// Gökyüzündeki güneşin konumundan (sunAzimuth + sunElevation) zemine doğru eğimli inen 3D ışın koordinatı üretir
+// Gökyüzündeki güneşin konumundan zemine doğru 3D açıyla inen sabit mesafeli ışın koordinatı üretir
 export function createSlantedSolarRayCoords(
   lng,
   lat,
   sunAzimuthDeg = 215,
   sunElevationDeg = 38,
-  scale = 1,
-  perpOffsetDeg = 0
+  perpOffsetMeters = 0
 ) {
   const azRad = (Number(sunAzimuthDeg || 215) * Math.PI) / 180;
   const perpRad = azRad + Math.PI / 2;
   const elevClamped = Math.max(18, Math.min(72, Number(sunElevationDeg || 38)));
   const elevFactor = Math.cos((elevClamped * Math.PI) / 180);
 
-  // Güneşin gökyüzündeki yön vektörü (yerden güneşe doğru)
   const toSunX = Math.sin(azRad);
   const toSunY = Math.cos(azRad);
 
   const perpX = Math.sin(perpRad);
   const perpY = Math.cos(perpRad);
 
-  // Gökyüzü (üst) ve zemin (alt) uçları: üst uç güneşe doğru yukarıda, alt uç zeminde odaklanır
-  const skyReach = 0.0031 * scale * (0.72 + elevFactor * 0.65);
-  const groundReach = 0.00055 * scale;
+  // Sabit gerçek dünya mesafesi (metre): gökyüzünde ~310m geriden başlayıp hedefin ~55m ilerisinde zemine iner
+  const skyReachM = 310 * (0.72 + elevFactor * 0.65);
+  const groundReachM = 55;
 
-  // Perspektif: gökyüzünde daha geniş, zemine inerken hafifçe toplanan ışın demeti
-  const skyPerp = perpOffsetDeg * 1.45;
-  const groundPerp = perpOffsetDeg * 0.72;
+  const skyPerpM = perpOffsetMeters * 1.45;
+  const groundPerpM = perpOffsetMeters * 0.72;
 
-  const skyLng = lng + toSunX * skyReach + perpX * skyPerp;
-  const skyLat = lat + toSunY * skyReach + perpY * skyPerp;
+  const skyCoord = offsetMetersToLngLat(
+    lng,
+    lat,
+    toSunX * skyReachM + perpX * skyPerpM,
+    toSunY * skyReachM + perpY * skyPerpM
+  );
 
-  const groundLng = lng - toSunX * groundReach + perpX * groundPerp;
-  const groundLat = lat - toSunY * groundReach + perpY * groundPerp;
+  const groundCoord = offsetMetersToLngLat(
+    lng,
+    lat,
+    -toSunX * groundReachM + perpX * groundPerpM,
+    -toSunY * groundReachM + perpY * groundPerpM
+  );
 
-  return [
-    [Number(skyLng.toFixed(6)), Number(skyLat.toFixed(6))],
-    [Number(groundLng.toFixed(6)), Number(groundLat.toFixed(6))],
-  ];
+  return [skyCoord, groundCoord];
 }
 
-// Windy.com tarzı kavisli akış çizgisi üretir
+// Gökyüzünden zemine 3D açıyla inen sabit boyutlu hacimsel "ışık süzmesi" (fill-extrusion) geometrisini üretir
+export function buildSolar3DVolumetricFeatures(solarRaysGeoJson, phase = 0) {
+  const features = solarRaysGeoJson?.features;
+  if (!Array.isArray(features) || features.length === 0) {
+    return {
+      haloGeoJson: { type: 'FeatureCollection', features: [] },
+      beamsGeoJson: { type: 'FeatureCollection', features: [] },
+      groundSpotsGeoJson: { type: 'FeatureCollection', features: [] },
+    };
+  }
+
+  const haloFeatures = [];
+  const beamFeatures = [];
+  const spotFeatures = [];
+
+  const maxAltM = 115;
+  const segments = 12;
+  const coreHalfM = 1.1;
+  const haloHalfM = 3.2;
+
+  features.forEach((ray, rayIdx) => {
+    const coords = ray?.geometry?.coordinates;
+    if (!Array.isArray(coords) || coords.length < 2) return;
+
+    const skyPt = coords[0];
+    const groundPt = coords[coords.length - 1];
+    const midLat = (skyPt[1] + groundPt[1]) / 2;
+    const latCorr = Math.cos((midLat * Math.PI) / 180) || 0.75;
+
+    const dLng = groundPt[0] - skyPt[0];
+    const dLat = groundPt[1] - skyPt[1];
+
+    const vx = dLng * 111320 * latCorr;
+    const vy = dLat * 110540;
+    const vLen = Math.hypot(vx, vy) || 1;
+
+    const px = -vy / vLen;
+    const py = vx / vLen;
+
+    const coreWLng = (px * coreHalfM) / (111320 * latCorr);
+    const coreWLat = (py * coreHalfM) / 110540;
+
+    const haloWLng = (px * haloHalfM) / (111320 * latCorr);
+    const haloWLat = (py * haloHalfM) / 110540;
+
+    const rayPhase = (phase + rayIdx * 0.16) % 1;
+
+    for (let s = 0; s < segments; s++) {
+      const t0 = s / segments;
+      const t1 = (s + 1) / segments;
+      const t1Overlap = Math.min(1, t1 + 0.015);
+      const tMid = (t0 + t1) / 2;
+
+      const c0Lng = skyPt[0] + dLng * t0;
+      const c0Lat = skyPt[1] + dLat * t0;
+      const c1Lng = skyPt[0] + dLng * t1Overlap;
+      const c1Lat = skyPt[1] + dLat * t1Overlap;
+
+      const baseM = Number(Math.max(0, (1 - t1) * maxAltM).toFixed(2));
+      const heightM = Number(Math.max(baseM + 1.4, (1 - t0) * maxAltM).toFixed(2));
+
+      const w1 = Math.pow(0.5 + 0.5 * Math.cos((tMid - rayPhase) * Math.PI * 2), 2.2);
+      const w2 = Math.pow(
+        0.5 + 0.5 * Math.cos((tMid - rayPhase + 0.5) * Math.PI * 2),
+        2.2
+      );
+      const shimmer = Math.max(w1, w2 * 0.65);
+
+      const envelope = 0.42 + 0.58 * Math.sin(tMid * Math.PI * 0.85);
+      const alpha = Number(Math.min(0.84, (0.14 + shimmer * 0.68) * envelope).toFixed(3));
+
+      const r = Math.round(251 + shimmer * 3);
+      const g = Math.round(191 + shimmer * 58);
+      const b = Math.round(36 + shimmer * 159);
+
+      beamFeatures.push({
+        type: 'Feature',
+        properties: {
+          id: `solar-3d-beam-${rayIdx}-${s}`,
+          base_m: baseM,
+          height_m: heightM,
+          beam_color: `rgba(${r}, ${g}, ${b}, ${alpha})`,
+        },
+        geometry: {
+          type: 'Polygon',
+          coordinates: [
+            [
+              [c0Lng - coreWLng, c0Lat - coreWLat],
+              [c0Lng + coreWLng, c0Lat + coreWLat],
+              [c1Lng + coreWLng, c1Lat + coreWLat],
+              [c1Lng - coreWLng, c1Lat - coreWLat],
+              [c0Lng - coreWLng, c0Lat - coreWLat],
+            ],
+          ],
+        },
+      });
+
+      haloFeatures.push({
+        type: 'Feature',
+        properties: {
+          id: `solar-3d-halo-${rayIdx}-${s}`,
+          base_m: baseM,
+          height_m: heightM,
+        },
+        geometry: {
+          type: 'Polygon',
+          coordinates: [
+            [
+              [c0Lng - haloWLng, c0Lat - haloWLat],
+              [c0Lng + haloWLng, c0Lat + haloWLat],
+              [c1Lng + haloWLng, c1Lat + haloWLat],
+              [c1Lng - haloWLng, c1Lat - haloWLat],
+              [c0Lng - haloWLng, c0Lat - haloWLat],
+            ],
+          ],
+        },
+      });
+    }
+
+    spotFeatures.push({
+      type: 'Feature',
+      properties: {
+        id: `solar-ground-spot-${rayIdx}`,
+        is_primary: Boolean(ray?.properties?.is_primary),
+      },
+      geometry: {
+        type: 'Point',
+        coordinates: groundPt,
+      },
+    });
+  });
+
+  return {
+    haloGeoJson: { type: 'FeatureCollection', features: haloFeatures },
+    beamsGeoJson: { type: 'FeatureCollection', features: beamFeatures },
+    groundSpotsGeoJson: { type: 'FeatureCollection', features: spotFeatures },
+  };
+}
+
+// Sabit gerçek dünya mesafeli (metre) Windy tarzı kavisli rüzgâr akış çizgisi üretir
 export function createWindyStreamlineCoords(
   lng,
   lat,
   bearingDeg,
-  lengthDeg = 0.0036,
-  perpOffsetDeg = 0,
+  lengthMeters = 340,
+  perpOffsetMeters = 0,
   wavePhase = 0,
   segments = 18
 ) {
@@ -108,31 +253,36 @@ export function createWindyStreamlineCoords(
   const perpX = Math.sin(perpRad);
   const perpY = Math.cos(perpRad);
 
-  const waveAmp = lengthDeg * 0.065;
+  const waveAmpM = lengthMeters * 0.065;
   const coords = [];
 
   for (let i = 0; i <= segments; i++) {
     const t = i / segments;
-    const along = (t - 0.5) * lengthDeg;
-    const wave = Math.sin(t * Math.PI * 1.6 + wavePhase) * waveAmp;
-    const totalPerp = perpOffsetDeg + wave;
+    const alongM = (t - 0.5) * lengthMeters;
+    const waveM = Math.sin(t * Math.PI * 1.6 + wavePhase) * waveAmpM;
+    const totalPerpM = perpOffsetMeters + waveM;
 
-    const pLng = lng + dirX * along + perpX * totalPerp;
-    const pLat = lat + dirY * along + perpY * totalPerp;
-    coords.push([Number(pLng.toFixed(6)), Number(pLat.toFixed(6))]);
+    coords.push(
+      offsetMetersToLngLat(
+        lng,
+        lat,
+        dirX * alongM + perpX * totalPerpM,
+        dirY * alongM + perpY * totalPerpM
+      )
+    );
   }
 
   return coords;
 }
 
-export function createCirclePolygonCoords(lng, lat, radiusDeg = 0.00095, steps = 32) {
+// Sabit metre yarıçaplı gerçek dairesel poligon üretir
+export function createCirclePolygonCoords(lng, lat, radiusMeters = 110, steps = 36) {
   const ring = [];
-  const latCorrection = Math.cos((lat * Math.PI) / 180) || 1;
   for (let i = 0; i <= steps; i++) {
     const angle = (i / steps) * 2 * Math.PI;
-    const pLng = lng + (Math.cos(angle) * radiusDeg) / latCorrection;
-    const pLat = lat + Math.sin(angle) * radiusDeg;
-    ring.push([Number(pLng.toFixed(6)), Number(pLat.toFixed(6))]);
+    const eastM = Math.cos(angle) * radiusMeters;
+    const northM = Math.sin(angle) * radiusMeters;
+    ring.push(offsetMetersToLngLat(lng, lat, eastM, northM));
   }
   return [ring];
 }
@@ -176,7 +326,7 @@ export function computeAnimatedWindParticles(windCorridorsGeoJson, phase = 0) {
   return { type: 'FeatureCollection', features: particleFeatures };
 }
 
-// Gökyüzünden zemine doğru eğimli akan parlak güneş fotonlarını hesaplar
+// Zemin kılavuz çizgisi üzerindeki ince ışık süzmesi parıltısını hesaplar
 export function computeAnimatedSolarParticles(solarRaysGeoJson, phase = 0) {
   const features = solarRaysGeoJson?.features;
   if (!Array.isArray(features) || features.length === 0) {
@@ -184,7 +334,7 @@ export function computeAnimatedSolarParticles(solarRaysGeoJson, phase = 0) {
   }
 
   const particleFeatures = [];
-  const pulseLen = 0.32;
+  const pulseLen = 0.38;
 
   features.forEach((ray, idx) => {
     const coords = ray?.geometry?.coordinates;
@@ -193,7 +343,7 @@ export function computeAnimatedSolarParticles(solarRaysGeoJson, phase = 0) {
     const p0 = coords[0];
     const p1 = coords[coords.length - 1];
 
-    const staggeredPhase = (phase + idx * 0.17) % 1;
+    const staggeredPhase = (phase + idx * 0.16) % 1;
     const head = staggeredPhase * (1 + pulseLen);
     const tail = head - pulseLen;
 
@@ -330,7 +480,7 @@ export function normalizeExternalEnvironmentData(rawPayload) {
           const lat = Number(item.latitude ?? item.lat ?? 41.206);
           const coords = Array.isArray(item.coordinates)
             ? item.coordinates
-            : createWindyStreamlineCoords(lng, lat, dir, 0.0036);
+            : createWindyStreamlineCoords(lng, lat, dir, 340);
 
           return {
             type: 'Feature',
@@ -379,7 +529,7 @@ export function normalizeExternalEnvironmentData(rawPayload) {
           const lat = Number(item.latitude ?? item.lat ?? 41.206);
           const coords = Array.isArray(item.coordinates)
             ? item.coordinates
-            : createSlantedSolarRayCoords(lng, lat, azimuth, elevation, 1, 0);
+            : createSlantedSolarRayCoords(lng, lat, azimuth, elevation, 0);
 
           return {
             type: 'Feature',
@@ -409,12 +559,9 @@ export function buildVisualLayersForCoordinate(
   lng,
   lat,
   externalNormalized = null,
-  isSimulated = false,
-  zoomLevel = 15.6
+  isSimulated = false
 ) {
   const seed = Math.abs(Math.round((lat * 10000 + lng * 10000) % 100));
-  const rawScale = Math.pow(2, 15.6 - Number(zoomLevel || 15.6));
-  const scale = Math.min(4.2, Math.max(0.65, rawScale));
 
   const extPollution = externalNormalized?.pollutionPointsGeoJson?.features?.[0]?.properties;
   const extWind = externalNormalized?.windCorridorsGeoJson?.features?.[0]?.properties;
@@ -431,7 +578,6 @@ export function buildVisualLayersForCoordinate(
 
   const solarWm2 = extSolar?.solar_radiation_wm2 ?? (755 + (seed % 90));
   const uvIndex = extSolar?.uv_index ?? Number((solarWm2 / 130).toFixed(1));
-  // Güneşin gökyüzündeki eğimli geliş açısı (güneybatı-güneydoğu yayından yukarıdan eğimli iniş)
   const sunAzimuth = extSolar?.sun_azimuth_deg ?? (195 + (seed % 35));
   const sunElevation = extSolar?.sun_elevation_deg ?? 38;
 
@@ -443,7 +589,7 @@ export function buildVisualLayersForCoordinate(
     timestamp: new Date().toISOString(),
   };
 
-  // 1. Kompakt Hava Kirliliği Alanı
+  // 1. Sabit 110m Yarıçaplı Hava Kirliliği Alanı (Harita uzaklaşınca büyümez)
   const zonesGeoJson = {
     meta,
     type: 'FeatureCollection',
@@ -454,12 +600,13 @@ export function buildVisualLayersForCoordinate(
           id: 'pollution-compact-area',
           aqi,
           pm25,
+          radius_m: 110,
           latitude: lat,
           longitude: lng,
         },
         geometry: {
           type: 'Polygon',
-          coordinates: createCirclePolygonCoords(lng, lat, 0.00095 * scale, 32),
+          coordinates: createCirclePolygonCoords(lng, lat, 110, 36),
         },
       },
     ],
@@ -488,14 +635,12 @@ export function buildVisualLayersForCoordinate(
     ],
   };
 
-  // 2. Windy Tarzı 6 Kavisli Rüzgâr Akış Hattı
-  const windOffsets = [-0.00075, -0.00045, -0.00015, 0.00015, 0.00045, 0.00075].map(
-    (o) => o * scale
-  );
+  // 2. Sabit 340m x 160m Rüzgâr Akış Koridoru (Harita uzaklaşınca büyümez)
+  const windOffsetsMeters = [-80, -48, -16, 16, 48, 80];
   const windCorridorsGeoJson = {
     meta,
     type: 'FeatureCollection',
-    features: windOffsets.map((offset, idx) => ({
+    features: windOffsetsMeters.map((offsetM, idx) => ({
       type: 'Feature',
       properties: {
         id: `wind-stream-${idx}`,
@@ -511,8 +656,8 @@ export function buildVisualLayersForCoordinate(
           lng,
           lat,
           windDir,
-          0.0036 * scale,
-          offset,
+          340,
+          offsetM,
           idx * 0.45,
           18
         ),
@@ -520,12 +665,12 @@ export function buildVisualLayersForCoordinate(
     })),
   };
 
-  // 3. Güneşin Açısından Yukarıdan Eğimli Vuran 5 Işın Demeti
-  const solarOffsets = [-0.00056, -0.00028, 0, 0.00028, 0.00056].map((o) => o * scale);
+  // 3. Sabit 310m Menzilli, 115m Yükseklikten İnen 5 Hacimsel Güneş Işık Süzmesi
+  const solarOffsetsMeters = [-60, -30, 0, 30, 60];
   const solarRaysGeoJson = {
     meta,
     type: 'FeatureCollection',
-    features: solarOffsets.map((offset, idx) => ({
+    features: solarOffsetsMeters.map((offsetM, idx) => ({
       type: 'Feature',
       properties: {
         id: `solar-ray-${idx}`,
@@ -544,17 +689,19 @@ export function buildVisualLayersForCoordinate(
           lat,
           sunAzimuth,
           sunElevation,
-          scale,
-          offset
+          offsetM
         ),
       },
     })),
   };
 
+  const volumetric3D = buildSolar3DVolumetricFeatures(solarRaysGeoJson, 0);
+
   return {
     telemetry: {
       latitude: lat,
       longitude: lng,
+      coverage_radius_m: 110,
       aqi,
       pm25,
       pm10,
@@ -573,5 +720,8 @@ export function buildVisualLayersForCoordinate(
     pollutionPointsGeoJson,
     windCorridorsGeoJson,
     solarRaysGeoJson,
+    solar3DHaloGeoJson: volumetric3D.haloGeoJson,
+    solar3DBeamsGeoJson: volumetric3D.beamsGeoJson,
+    solarGroundSpotsGeoJson: volumetric3D.groundSpotsGeoJson,
   };
 }

@@ -17,6 +17,7 @@ import {
   setWindFlowVisibility,
 } from '../environment/EnvironmentLayer';
 import {
+  buildSolar3DVolumetricFeatures,
   buildVisualLayersForCoordinate,
   computeAnimatedSolarParticles,
   computeAnimatedWindParticles,
@@ -44,6 +45,9 @@ const OSM_BUILDING_INTERACTIVE_LAYERS = [
 const GLOBE_SATELLITE_3D_STYLE = {
   version: 8,
   name: 'EcoTwin Ultra-Detailed 3D City',
+  projection: {
+    type: 'globe',
+  },
   glyphs: 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf',
   sources: {
     'esri-satellite': {
@@ -371,8 +375,10 @@ export function CityMap3D({
   interventionsGeoJson = FALLBACK_INTERVENTIONS_GEOJSON,
   externalEnvData = null,
   dataEndpointUrl = null,
-  initialCenter = [32.6380, 41.2065],
-  initialZoom = 15.6,
+  initialCenter = [32.6380, 36.0],
+  initialZoom = 2.1,
+  initialPitch,
+  initialBearing,
   isSimulated,
   onSimulationModeChange,
   onSelectLocation,
@@ -403,14 +409,12 @@ export function CityMap3D({
 
   const applyVisualsAroundCoordinate = (lng, lat, simMode = simulationModeRef.current) => {
     const map = mapRef.current;
-    const currentZoom = map ? map.getZoom() : initialZoom;
 
     const built = buildVisualLayersForCoordinate(
       lng,
       lat,
       externalNormalizedRef.current,
-      simMode,
-      currentZoom
+      simMode
     );
 
     windCurvesRef.current = built.windCorridorsGeoJson;
@@ -428,6 +432,17 @@ export function CityMap3D({
 
       const solarSource = map.getSource('ecotwin-solar-rays');
       if (solarSource) solarSource.setData(built.solarRaysGeoJson);
+
+      const solar3DHaloSource = map.getSource('ecotwin-solar-3d-halo');
+      if (solar3DHaloSource) solar3DHaloSource.setData(built.solar3DHaloGeoJson);
+
+      const solar3DBeamsSource = map.getSource('ecotwin-solar-3d-beams');
+      if (solar3DBeamsSource) solar3DBeamsSource.setData(built.solar3DBeamsGeoJson);
+
+      const solarGroundSpotsSource = map.getSource('ecotwin-solar-ground-spots');
+      if (solarGroundSpotsSource) {
+        solarGroundSpotsSource.setData(built.solarGroundSpotsGeoJson);
+      }
 
       const pinSource = map.getSource('ecotwin-selected-point');
       if (pinSource) {
@@ -585,7 +600,6 @@ export function CityMap3D({
   const handleToggleDayNight = () => {
     setIsNightMode((prev) => {
       const nextIsNight = !prev;
-      // Gece görünümüne geçince güneş ışınları otomatik kapanır, gündüze geçince açılır
       setShowSolarRays(!nextIsNight);
       return nextIsNight;
     });
@@ -633,6 +647,11 @@ export function CityMap3D({
     let solarPhase = 0;
     let lastTime = performance.now();
 
+    const resolvedPitch =
+      typeof initialPitch === 'number' ? initialPitch : initialZoom < 6 ? 10 : 54;
+    const resolvedBearing =
+      typeof initialBearing === 'number' ? initialBearing : initialZoom < 6 ? 0 : -22;
+
     let map;
     try {
       map = new Map({
@@ -643,8 +662,8 @@ export function CityMap3D({
         minZoom: 1.5,
         maxZoom: 18.5,
         maxPitch: 56,
-        pitch: 54,
-        bearing: -22,
+        pitch: resolvedPitch,
+        bearing: resolvedBearing,
         antialias: true,
       });
     } catch (_) {
@@ -669,16 +688,6 @@ export function CityMap3D({
           map.setProjection({ type: 'mercator' });
         }
       } catch (_) {}
-    });
-
-    map.on('zoomend', () => {
-      if (selectedCoordRef.current) {
-        applyVisualsAroundCoordinate(
-          selectedCoordRef.current.longitude,
-          selectedCoordRef.current.latitude,
-          simulationModeRef.current
-        );
-      }
     });
 
     map.on('style.load', () => {
@@ -750,7 +759,7 @@ export function CityMap3D({
           type: 'circle',
           source: 'ecotwin-selected-point',
           paint: {
-            'circle-radius': 10,
+            'circle-radius': ['interpolate', ['linear'], ['zoom'], 3, 4, 11, 7, 15.6, 10],
             'circle-color': '#38bdf8',
             'circle-opacity': 0.24,
             'circle-stroke-width': 1.5,
@@ -765,15 +774,15 @@ export function CityMap3D({
           type: 'circle',
           source: 'ecotwin-selected-point',
           paint: {
-            'circle-radius': 4.5,
+            'circle-radius': ['interpolate', ['linear'], ['zoom'], 3, 2, 11, 3.5, 15.6, 4.5],
             'circle-color': '#0ea5e9',
-            'circle-stroke-width': 2,
+            'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 3, 1, 12, 2],
             'circle-stroke-color': '#ffffff',
           },
         });
       }
 
-      // Windy rüzgâr + güneş foton akışı animasyon döngüsü
+      // Windy rüzgâr + 3D "ışık süzmesi" parıltı animasyon döngüsü
       const animateEnvironmentEffects = (now) => {
         const dt = now - lastTime;
         lastTime = now;
@@ -789,7 +798,17 @@ export function CityMap3D({
         }
 
         if (showSolarRaysRef.current && solarRaysRef.current) {
-          solarPhase = (solarPhase + dt * 0.00068) % 1;
+          solarPhase = (solarPhase + dt * 0.00048) % 1;
+
+          const { beamsGeoJson } = buildSolar3DVolumetricFeatures(
+            solarRaysRef.current,
+            solarPhase
+          );
+          const solar3DBeamsSource = map.getSource('ecotwin-solar-3d-beams');
+          if (solar3DBeamsSource) {
+            solar3DBeamsSource.setData(beamsGeoJson);
+          }
+
           const solarParticleSource = map.getSource('ecotwin-solar-particles');
           if (solarParticleSource) {
             solarParticleSource.setData(

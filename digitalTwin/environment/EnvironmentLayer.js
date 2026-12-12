@@ -67,7 +67,7 @@ export function registerEnvironmentLayers(
   pollutionPointsGeoJson = FALLBACK_POLLUTION_POINTS_GEOJSON,
   solarRaysGeoJson = FALLBACK_SOLAR_RAYS_GEOJSON
 ) {
-  // 1. Kompakt Hava Kirliliği Alanı
+  // 1. Sabit Mesafeli Hava Kirliliği Alanı
   if (!map.getSource('ecotwin-env-zones')) {
     map.addSource('ecotwin-env-zones', {
       type: 'geojson',
@@ -114,7 +114,7 @@ export function registerEnvironmentLayers(
       type: 'circle',
       source: 'ecotwin-pollution-points',
       paint: {
-        'circle-radius': 6,
+        'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 2, 11, 4, 15.6, 6],
         'circle-color': [
           'interpolate',
           ['linear'],
@@ -126,7 +126,7 @@ export function registerEnvironmentLayers(
           150,
           '#dc2626',
         ],
-        'circle-stroke-width': 2,
+        'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 4, 0.5, 13, 2],
         'circle-stroke-color': '#ffffff',
       },
     });
@@ -137,6 +137,7 @@ export function registerEnvironmentLayers(
       id: 'ecotwin-pollution-labels',
       type: 'symbol',
       source: 'ecotwin-pollution-points',
+      minzoom: 12.5,
       layout: {
         'text-field': [
           'concat',
@@ -158,7 +159,7 @@ export function registerEnvironmentLayers(
     });
   }
 
-  // 2. Windy Tarzı Rüzgâr Akış Hatları + Akan Parçacık İzleri
+  // 2. Windy Tarzı Sabit Koridorlu Rüzgâr Akış Hatları + Akan Parçacık İzleri
   if (!map.getSource('ecotwin-wind-corridors')) {
     map.addSource('ecotwin-wind-corridors', {
       type: 'geojson',
@@ -212,6 +213,7 @@ export function registerEnvironmentLayers(
       id: 'ecotwin-wind-labels',
       type: 'symbol',
       source: 'ecotwin-wind-corridors',
+      minzoom: 12.5,
       filter: ['==', ['get', 'is_primary'], true],
       layout: {
         'symbol-placement': 'line-center',
@@ -236,7 +238,7 @@ export function registerEnvironmentLayers(
     });
   }
 
-  // 3. Güneşin Açısından Yukarıdan Eğimli Vuran Işınlar + Yön Okları + Foton Efekti
+  // 3. Gökyüzünden 3D Açıyla Süzülen Sabit Mesafeli Hacimsel Güneş Işınları
   if (!map.getSource('ecotwin-solar-rays')) {
     map.addSource('ecotwin-solar-rays', {
       type: 'geojson',
@@ -251,24 +253,53 @@ export function registerEnvironmentLayers(
     });
   }
 
-  // Geniş altın ışık halesi (güneş hüzmesi)
-  if (!map.getLayer('ecotwin-solar-beams-glow')) {
+  if (!map.getSource('ecotwin-solar-3d-halo')) {
+    map.addSource('ecotwin-solar-3d-halo', {
+      type: 'geojson',
+      data: { type: 'FeatureCollection', features: [] },
+    });
+  }
+
+  if (!map.getSource('ecotwin-solar-3d-beams')) {
+    map.addSource('ecotwin-solar-3d-beams', {
+      type: 'geojson',
+      data: { type: 'FeatureCollection', features: [] },
+    });
+  }
+
+  if (!map.getSource('ecotwin-solar-ground-spots')) {
+    map.addSource('ecotwin-solar-ground-spots', {
+      type: 'geojson',
+      data: { type: 'FeatureCollection', features: [] },
+    });
+  }
+
+  // Zeminde sıcak güneş ışık havuzları (uzaklaştırınca küçülür)
+  if (!map.getLayer('ecotwin-solar-ground-spots')) {
     map.addLayer({
-      id: 'ecotwin-solar-beams-glow',
-      type: 'line',
-      source: 'ecotwin-solar-rays',
-      layout: {
-        'line-cap': 'round',
-      },
+      id: 'ecotwin-solar-ground-spots',
+      type: 'circle',
+      source: 'ecotwin-solar-ground-spots',
       paint: {
-        'line-color': '#f59e0b',
-        'line-width': 7.5,
-        'line-opacity': 0.2,
+        'circle-radius': [
+          'interpolate',
+          ['linear'],
+          ['zoom'],
+          5,
+          1,
+          11,
+          3.5,
+          15.6,
+          ['case', ['==', ['get', 'is_primary'], true], 10, 6.5],
+        ],
+        'circle-color': '#fde047',
+        'circle-opacity': 0.24,
+        'circle-blur': 0.75,
       },
     });
   }
 
-  // Ana eğimli güneş ışını çizgisi
+  // Zemin izdüşümü ince ışık çizgisi
   if (!map.getLayer('ecotwin-solar-beams')) {
     map.addLayer({
       id: 'ecotwin-solar-beams',
@@ -279,13 +310,13 @@ export function registerEnvironmentLayers(
       },
       paint: {
         'line-color': '#facc15',
-        'line-width': 1.8,
-        'line-opacity': 0.56,
+        'line-width': 1.2,
+        'line-opacity': 0.32,
       },
     });
   }
 
-  // Gökyüzünden zemine akan parlak foton dalgası efekti
+  // Zemin çizgisi üzerinde süzülen ince parıltı
   if (!map.getLayer('ecotwin-solar-particles')) {
     map.addLayer({
       id: 'ecotwin-solar-particles',
@@ -296,8 +327,38 @@ export function registerEnvironmentLayers(
       },
       paint: {
         'line-color': '#fef9c3',
-        'line-width': 2.9,
-        'line-opacity': 0.96,
+        'line-width': 1.8,
+        'line-opacity': 0.55,
+      },
+    });
+  }
+
+  // 3D Havada Süzülen Geniş Altın Atmosferik Işık Halesi (fill-extrusion)
+  if (!map.getLayer('ecotwin-solar-3d-halo')) {
+    map.addLayer({
+      id: 'ecotwin-solar-3d-halo',
+      type: 'fill-extrusion',
+      source: 'ecotwin-solar-3d-halo',
+      paint: {
+        'fill-extrusion-color': '#f59e0b',
+        'fill-extrusion-base': ['coalesce', ['get', 'base_m'], 0],
+        'fill-extrusion-height': ['coalesce', ['get', 'height_m'], 40],
+        'fill-extrusion-opacity': 0.14,
+      },
+    });
+  }
+
+  // 3D Havada Açıyla İnen İpeksi "Işık Süzmesi" Hüzmeleri (fill-extrusion)
+  if (!map.getLayer('ecotwin-solar-3d-beams')) {
+    map.addLayer({
+      id: 'ecotwin-solar-3d-beams',
+      type: 'fill-extrusion',
+      source: 'ecotwin-solar-3d-beams',
+      paint: {
+        'fill-extrusion-color': ['coalesce', ['get', 'beam_color'], 'rgba(254, 240, 138, 0.48)'],
+        'fill-extrusion-base': ['coalesce', ['get', 'base_m'], 0],
+        'fill-extrusion-height': ['coalesce', ['get', 'height_m'], 40],
+        'fill-extrusion-opacity': 0.72,
       },
     });
   }
@@ -308,20 +369,21 @@ export function registerEnvironmentLayers(
       id: 'ecotwin-solar-arrows',
       type: 'symbol',
       source: 'ecotwin-solar-rays',
+      minzoom: 13,
       layout: {
         'symbol-placement': 'line',
-        'symbol-spacing': 34,
+        'symbol-spacing': 38,
         'text-field': '➤',
         'text-font': ['Noto Sans Regular'],
-        'text-size': 10,
+        'text-size': 9.5,
         'text-keep-upright': false,
         'text-allow-overlap': true,
         'text-ignore-placement': true,
       },
       paint: {
         'text-color': '#fef08a',
-        'text-halo-color': 'rgba(2, 6, 23, 0.88)',
-        'text-halo-width': 1.2,
+        'text-halo-color': 'rgba(2, 6, 23, 0.85)',
+        'text-halo-width': 1.1,
       },
     });
   }
@@ -331,6 +393,7 @@ export function registerEnvironmentLayers(
       id: 'ecotwin-solar-labels',
       type: 'symbol',
       source: 'ecotwin-solar-rays',
+      minzoom: 12.5,
       filter: ['==', ['get', 'is_primary'], true],
       layout: {
         'symbol-placement': 'line-center',
@@ -343,7 +406,7 @@ export function registerEnvironmentLayers(
         ],
         'text-font': ['Noto Sans Regular'],
         'text-size': 11,
-        'text-offset': [0, 1.15],
+        'text-offset': [0, 1.25],
         'text-allow-overlap': true,
       },
       paint: {
@@ -383,9 +446,11 @@ export function setWindFlowVisibility(map, visible) {
 export function setSolarRaysVisibility(map, visible) {
   const vis = visible ? 'visible' : 'none';
   [
-    'ecotwin-solar-beams-glow',
+    'ecotwin-solar-ground-spots',
     'ecotwin-solar-beams',
     'ecotwin-solar-particles',
+    'ecotwin-solar-3d-halo',
+    'ecotwin-solar-3d-beams',
     'ecotwin-solar-arrows',
     'ecotwin-solar-labels',
   ].forEach((layerId) => {

@@ -17,6 +17,7 @@ export {
   setWindFlowVisibility,
 } from './environment/EnvironmentLayer';
 export {
+  buildSolar3DVolumetricFeatures,
   buildVisualLayersForCoordinate,
   computeAnimatedSolarParticles,
   computeAnimatedWindParticles,
