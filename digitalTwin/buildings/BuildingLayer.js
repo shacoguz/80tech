@@ -151,4 +151,4 @@ export function registerBuildingLayer(map, buildingsGeoJson, onSelectBuilding) {
   map.on('mouseleave', 'ecotwin-buildings-3d', () => {
     map.getCanvas().style.cursor = '';
   });
-}
+} 

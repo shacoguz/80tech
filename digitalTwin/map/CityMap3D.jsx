@@ -1,6 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Map, NavigationControl } from 'maplibre-gl';
+import { Map, NavigationControl, setWorkerUrl } from 'maplibre-gl';
+import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import 'maplibre-gl/dist/maplibre-gl.css';
+
+setWorkerUrl(workerUrl);
 import {
   FALLBACK_BUILDINGS_GEOJSON,
   getBuildingColorExpression,
