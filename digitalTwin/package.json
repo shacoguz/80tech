@@ -1,0 +1,13 @@
+{
+  "name": "ecotwin-digital-twin",
+  "version": "1.0.0",
+  "private": true,
+  "description": "EcoTwin AI 3D Digital Twin Map Module",
+  "dependencies": {
+    "maplibre-gl": "^5.0.0"
+  },
+  "peerDependencies": {
+    "react": "^18.2.0",
+    "react-dom": "^18.2.0"
+  }
+}
