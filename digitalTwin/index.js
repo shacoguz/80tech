@@ -11,3 +11,10 @@ export {
   getEnvironmentFillColorExpression,
   registerEnvironmentLayers,
 } from './environment/EnvironmentLayer';
+export {
+  FALLBACK_INTERVENTIONS_GEOJSON,
+  FALLBACK_SIMULATED_ENVIRONMENT_GEOJSON,
+  INTERVENTION_FILTER_OPTIONS,
+  registerInterventionLayers,
+  updateInterventionLayerState,
+} from './interventions/InterventionLayer';
