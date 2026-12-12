@@ -43,6 +43,13 @@ class Settings:
     openaq_api_key: str | None = None
     openaq_max_stations: int = 3
     openaq_stale_after_hours: float = 3.0
+    nominatim_base_url: str = "https://nominatim.openstreetmap.org"
+    # Nominatim policy: identify the application (stock library User-Agents are not allowed).
+    nominatim_user_agent: str = "EcoTwinAI-Backend/0.1 (environmental decision-support hackathon prototype)"
+    nominatim_email: str | None = None
+    nominatim_min_interval_s: float = 1.1  # policy: absolute max 1 request/second per application
+    nominatim_max_wait_s: float = 8.0
+    open_meteo_elevation_url: str = "https://api.open-meteo.com/v1/elevation"
 
 
 def _parse_bool(raw: str | None, default: bool) -> bool:
@@ -65,6 +72,14 @@ def load_settings() -> Settings:
         openaq_base_url=os.getenv("OPENAQ_BASE_URL", "https://api.openaq.org/v3"),
         openaq_api_key=(os.getenv("OPENAQ_API_KEY") or "").strip() or None,
         openaq_stale_after_hours=_parse_float(os.getenv("OPENAQ_STALE_AFTER_HOURS"), 3.0),
+        nominatim_base_url=os.getenv("NOMINATIM_BASE_URL", "https://nominatim.openstreetmap.org"),
+        nominatim_user_agent=(os.getenv("NOMINATIM_USER_AGENT") or "").strip()
+        or "EcoTwinAI-Backend/0.1 (environmental decision-support hackathon prototype)",
+        nominatim_email=(os.getenv("NOMINATIM_EMAIL") or "").strip() or None,
+        nominatim_min_interval_s=max(1.0, _parse_float(os.getenv("NOMINATIM_MIN_INTERVAL_S"), 1.1)),
+        open_meteo_elevation_url=os.getenv(
+            "OPEN_METEO_ELEVATION_URL", "https://api.open-meteo.com/v1/elevation"
+        ),
     )
 
 

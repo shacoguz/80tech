@@ -28,6 +28,7 @@ py -3 -m venv .venv            # veya: python3.15 -m venv .venv
 | GET | `/api/air-quality?latitude=..&longitude=..` | CAMS model hava kalitesi (EAQI, PM2.5, PM10, NO2, CO, SO2, O3, toz) + OpenAQ istasyonları |
 | | `&past_hours=0..72&forecast_hours=0..96` | `details.history` / `details.forecast` saatlik seriler |
 | | `&include_stations=true&station_radius_km=1..25` | OpenAQ istasyon araması (`OPENAQ_API_KEY` gerekir) |
+| GET | `/api/location?latitude=..&longitude=..` | İl, ilçe, mahalle, yol, bina adı (varsa) — Nominatim; rakım — Copernicus DEM GLO-90 |
 
 `/api/environment` içindeki `aqi`, `pm25`, `pm10`, `no2` alanları da CAMS modelinden dolar;
 hava kalitesi servisi başarısız olursa meteoroloji verisi yine döner (`details.air_quality.status`).
@@ -60,4 +61,13 @@ $env:ECOTWIN_CORS_ORIGINS = "http://localhost:5173"
 - `co` karbon monoksit konsantrasyonudur (µg/m³), CO2 emisyonu değildir.
 - Henüz bağlanmayan alanlar (`solar.*`) `null` döner ve `details.field_status` içinde `not_implemented` olarak işaretlenir.
 - Başarılı dış API yanıtları bellekte kısa süre önbelleklenir (CAMS 10 dk, OpenAQ istasyon listesi 6 sa, son ölçümler 10 dk).
+- `/api/location` adres bilgisi Nominatim'in **en yakın uygun OSM nesnesinden** gelir (kesin bina eşleşmesi değildir);
+  `details.address.matched_object.distance_m` ve `request_point_in_bounding_box` bu belirsizliği gösterir.
+  Posta kodu, kapı ve daire numarası döndürülmez.
+- Nominatim kullanım politikası: uygulama genelinde en fazla 1 istek/sn (backend 1,1 sn aralıkla sıraya koyar,
+  8 sn'den uzun kuyrukta `rate_limited` döner), tanımlayıcı User-Agent, sonuçlar 24 sa önbelleklenir,
+  toplu/ızgara tarama yapılmaz. Atıf: "© OpenStreetMap contributors" (ODbL 1.0).
+- Rakım: Copernicus DEM GLO-90 (90 m, yüzey modeli, EGM2008 geoit). Bina yüksekliği değildir; tek değerden eğim/bakı
+  hesaplanmaz. 30 gün önbelleklenir. `/api/environment` içindeki `model_grid.elevation_m` hava modeli içindir.
+- `/api/environment` ve `/api/air-quality` Nominatim çağırmaz.
 - Open-Meteo verisi CC BY 4.0 lisanslıdır; ücretsiz katman ticari olmayan kullanım içindir (10.000 çağrı/gün).

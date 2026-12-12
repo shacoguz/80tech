@@ -239,6 +239,88 @@ class AirQualityResponse(BaseModel):
     details: AirQualityDetails
 
 
+# --------------------------------------------------------------------- /api/location
+
+
+class AddressValues(BaseModel):
+    province: str | None = Field(None, description="İl")
+    district: str | None = Field(None, description="İlçe")
+    neighbourhood: str | None = Field(None, description="Mahalle / köy / yayla")
+    road: str | None = Field(None, description="Cadde / sokak / yol")
+    building_name: str | None = Field(None, description="Only if OSM names a building")
+    region: str | None = Field(None, description="Geographical region (e.g. Karadeniz Bölgesi)")
+    country: str | None = None
+    country_code: str | None = None
+    iso3166_2: str | None = Field(None, description="Province code, e.g. TR-78")
+
+
+class Terrain(BaseModel):
+    elevation_m: float | None = Field(None, description="Ground/surface elevation from the DEM, m. Not building height.")
+
+
+class MatchedObject(BaseModel):
+    osm_type: str | None = None
+    osm_id: int | None = None
+    category: str | None = None
+    type: str | None = None
+    addresstype: str | None = None
+    name: str | None = None
+    place_rank: int | None = None
+    latitude: float | None = Field(None, description="Coordinate returned by Nominatim for the object")
+    longitude: float | None = None
+    bounding_box: list[float | None] | None = Field(None, description="[south, north, west, east]")
+    distance_m: float | None = Field(None, description="Great-circle distance request point -> object coordinate")
+    request_point_in_bounding_box: bool | None = None
+    is_building: bool = False
+
+
+AddressStatus = Literal["ok", "not_found", "rate_limited", "blocked", "timeout", "error"]
+ElevationStatus = Literal["ok", "unavailable", "rate_limited", "blocked", "timeout", "error"]
+
+
+class AddressInfo(BaseModel):
+    status: AddressStatus
+    source: str
+    data_type: str
+    address_keys: dict[str, str] = Field(default_factory=dict, description="OSM address key used per field")
+    matched_object: MatchedObject | None = None
+    retrieved_at_utc: str | None = None
+    from_cache: bool = False
+    licence: str
+    message: str | None = None
+
+
+class ElevationInfo(BaseModel):
+    status: ElevationStatus
+    source: str
+    data_type: str
+    dem: str
+    resolution: str
+    surface_type: str
+    vertical_reference: str
+    retrieved_at_utc: str | None = None
+    from_cache: bool = False
+    attribution: str
+    message: str | None = None
+
+
+class LocationDetails(BaseModel):
+    address: AddressInfo
+    elevation: ElevationInfo
+    field_status: dict[str, FieldStatus]
+    field_sources: dict[str, str]
+    units: dict[str, str]
+    notes: list[str]
+
+
+class LocationResponse(BaseModel):
+    meta: Meta
+    location: Location
+    address: AddressValues
+    terrain: Terrain
+    details: LocationDetails
+
+
 class HealthResponse(BaseModel):
     meta: Meta
     status: Literal["ok"]

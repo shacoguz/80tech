@@ -16,7 +16,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from config import settings
-from routes import air_quality, environment, health
+from routes import air_quality, environment, health, location
 from schemas import ErrorBody, ErrorResponse, Meta
 from services.http_client import UpstreamError, create_http_client
 
@@ -36,7 +36,9 @@ app = FastAPI(
     description=(
         "Environmental data API for EcoTwin AI. Every response carries a `meta` block "
         "(sozlesmeson.md section 5.1). Weather data: Open-Meteo (CC BY 4.0), model output. "
-        "Air quality: Open-Meteo Air Quality (CAMS European ensemble, model) and OpenAQ v3 stations."
+        "Air quality: Open-Meteo Air Quality (CAMS European ensemble, model) and OpenAQ v3 stations. "
+        "Location: OpenStreetMap Nominatim (© OpenStreetMap contributors, ODbL) and "
+        "Open-Meteo Elevation (Copernicus DEM GLO-90)."
     ),
     lifespan=lifespan,
 )
@@ -80,3 +82,4 @@ async def http_error_handler(_: Request, exc: StarletteHTTPException) -> JSONRes
 app.include_router(health.router)
 app.include_router(environment.router)
 app.include_router(air_quality.router)
+app.include_router(location.router)
