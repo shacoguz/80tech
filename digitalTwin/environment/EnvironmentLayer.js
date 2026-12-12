@@ -67,7 +67,7 @@ export function registerEnvironmentLayers(
   pollutionPointsGeoJson = FALLBACK_POLLUTION_POINTS_GEOJSON,
   solarRaysGeoJson = FALLBACK_SOLAR_RAYS_GEOJSON
 ) {
-  // 1. Kompakt Hava Kirliliği Alanı (Yalnızca Hava Kirliliği açıkken görünür)
+  // 1. Kompakt Hava Kirliliği Alanı
   if (!map.getSource('ecotwin-env-zones')) {
     map.addSource('ecotwin-env-zones', {
       type: 'geojson',
@@ -173,7 +173,6 @@ export function registerEnvironmentLayers(
     });
   }
 
-  // İnce sabit kavisli akış izi (Windy arka plan streamline)
   if (!map.getLayer('ecotwin-wind-lines')) {
     map.addLayer({
       id: 'ecotwin-wind-lines',
@@ -191,7 +190,6 @@ export function registerEnvironmentLayers(
     });
   }
 
-  // Akışkan hareketli rüzgâr şeritleri (Windy ön plan animasyonu)
   if (!map.getLayer('ecotwin-wind-particles')) {
     map.addLayer({
       id: 'ecotwin-wind-particles',
@@ -238,7 +236,7 @@ export function registerEnvironmentLayers(
     });
   }
 
-  // 3. Güneş Işınları (Çembersiz — yalnızca ışık çizgileri ve parlama efekti)
+  // 3. Güneşin Açısından Yukarıdan Eğimli Vuran Işınlar + Yön Okları + Foton Efekti
   if (!map.getSource('ecotwin-solar-rays')) {
     map.addSource('ecotwin-solar-rays', {
       type: 'geojson',
@@ -246,6 +244,14 @@ export function registerEnvironmentLayers(
     });
   }
 
+  if (!map.getSource('ecotwin-solar-particles')) {
+    map.addSource('ecotwin-solar-particles', {
+      type: 'geojson',
+      data: { type: 'FeatureCollection', features: [] },
+    });
+  }
+
+  // Geniş altın ışık halesi (güneş hüzmesi)
   if (!map.getLayer('ecotwin-solar-beams-glow')) {
     map.addLayer({
       id: 'ecotwin-solar-beams-glow',
@@ -256,12 +262,13 @@ export function registerEnvironmentLayers(
       },
       paint: {
         'line-color': '#f59e0b',
-        'line-width': 6.5,
-        'line-opacity': 0.24,
+        'line-width': 7.5,
+        'line-opacity': 0.2,
       },
     });
   }
 
+  // Ana eğimli güneş ışını çizgisi
   if (!map.getLayer('ecotwin-solar-beams')) {
     map.addLayer({
       id: 'ecotwin-solar-beams',
@@ -271,9 +278,50 @@ export function registerEnvironmentLayers(
         'line-cap': 'round',
       },
       paint: {
-        'line-color': '#fde047',
-        'line-width': 2.1,
-        'line-opacity': 0.92,
+        'line-color': '#facc15',
+        'line-width': 1.8,
+        'line-opacity': 0.56,
+      },
+    });
+  }
+
+  // Gökyüzünden zemine akan parlak foton dalgası efekti
+  if (!map.getLayer('ecotwin-solar-particles')) {
+    map.addLayer({
+      id: 'ecotwin-solar-particles',
+      type: 'line',
+      source: 'ecotwin-solar-particles',
+      layout: {
+        'line-cap': 'round',
+      },
+      paint: {
+        'line-color': '#fef9c3',
+        'line-width': 2.9,
+        'line-opacity': 0.96,
+      },
+    });
+  }
+
+  // Güneşin açısından zemine doğru inen ufak yön okları
+  if (!map.getLayer('ecotwin-solar-arrows')) {
+    map.addLayer({
+      id: 'ecotwin-solar-arrows',
+      type: 'symbol',
+      source: 'ecotwin-solar-rays',
+      layout: {
+        'symbol-placement': 'line',
+        'symbol-spacing': 34,
+        'text-field': '➤',
+        'text-font': ['Noto Sans Regular'],
+        'text-size': 10,
+        'text-keep-upright': false,
+        'text-allow-overlap': true,
+        'text-ignore-placement': true,
+      },
+      paint: {
+        'text-color': '#fef08a',
+        'text-halo-color': 'rgba(2, 6, 23, 0.88)',
+        'text-halo-width': 1.2,
       },
     });
   }
@@ -295,7 +343,7 @@ export function registerEnvironmentLayers(
         ],
         'text-font': ['Noto Sans Regular'],
         'text-size': 11,
-        'text-offset': [0, 1.0],
+        'text-offset': [0, 1.15],
         'text-allow-overlap': true,
       },
       paint: {
@@ -337,6 +385,8 @@ export function setSolarRaysVisibility(map, visible) {
   [
     'ecotwin-solar-beams-glow',
     'ecotwin-solar-beams',
+    'ecotwin-solar-particles',
+    'ecotwin-solar-arrows',
     'ecotwin-solar-labels',
   ].forEach((layerId) => {
     if (map.getLayer(layerId)) {

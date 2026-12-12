@@ -49,7 +49,48 @@ export function createDirectionalRayCoords(
   ];
 }
 
-// Windy.com tarzı kavisli akış çizgisi (çok noktalı yumuşak eğri) üretir
+// Gökyüzündeki güneşin konumundan (sunAzimuth + sunElevation) zemine doğru eğimli inen 3D ışın koordinatı üretir
+export function createSlantedSolarRayCoords(
+  lng,
+  lat,
+  sunAzimuthDeg = 215,
+  sunElevationDeg = 38,
+  scale = 1,
+  perpOffsetDeg = 0
+) {
+  const azRad = (Number(sunAzimuthDeg || 215) * Math.PI) / 180;
+  const perpRad = azRad + Math.PI / 2;
+  const elevClamped = Math.max(18, Math.min(72, Number(sunElevationDeg || 38)));
+  const elevFactor = Math.cos((elevClamped * Math.PI) / 180);
+
+  // Güneşin gökyüzündeki yön vektörü (yerden güneşe doğru)
+  const toSunX = Math.sin(azRad);
+  const toSunY = Math.cos(azRad);
+
+  const perpX = Math.sin(perpRad);
+  const perpY = Math.cos(perpRad);
+
+  // Gökyüzü (üst) ve zemin (alt) uçları: üst uç güneşe doğru yukarıda, alt uç zeminde odaklanır
+  const skyReach = 0.0031 * scale * (0.72 + elevFactor * 0.65);
+  const groundReach = 0.00055 * scale;
+
+  // Perspektif: gökyüzünde daha geniş, zemine inerken hafifçe toplanan ışın demeti
+  const skyPerp = perpOffsetDeg * 1.45;
+  const groundPerp = perpOffsetDeg * 0.72;
+
+  const skyLng = lng + toSunX * skyReach + perpX * skyPerp;
+  const skyLat = lat + toSunY * skyReach + perpY * skyPerp;
+
+  const groundLng = lng - toSunX * groundReach + perpX * groundPerp;
+  const groundLat = lat - toSunY * groundReach + perpY * groundPerp;
+
+  return [
+    [Number(skyLng.toFixed(6)), Number(skyLat.toFixed(6))],
+    [Number(groundLng.toFixed(6)), Number(groundLat.toFixed(6))],
+  ];
+}
+
+// Windy.com tarzı kavisli akış çizgisi üretir
 export function createWindyStreamlineCoords(
   lng,
   lat,
@@ -61,7 +102,6 @@ export function createWindyStreamlineCoords(
 ) {
   const rad = (Number(bearingDeg || 45) * Math.PI) / 180;
   const perpRad = rad + Math.PI / 2;
-  const half = lengthDeg / 2;
 
   const dirX = Math.sin(rad);
   const dirY = Math.cos(rad);
@@ -72,7 +112,7 @@ export function createWindyStreamlineCoords(
   const coords = [];
 
   for (let i = 0; i <= segments; i++) {
-    const t = i / segments; // 0 -> 1
+    const t = i / segments;
     const along = (t - 0.5) * lengthDeg;
     const wave = Math.sin(t * Math.PI * 1.6 + wavePhase) * waveAmp;
     const totalPerp = perpOffsetDeg + wave;
@@ -97,7 +137,7 @@ export function createCirclePolygonCoords(lng, lat, radiusDeg = 0.00095, steps =
   return [ring];
 }
 
-// Kavisli rüzgâr çizgileri üzerinde Windy gibi akıp giden hareketli rüzgâr izlerini hesaplar
+// Windy tarzı akan rüzgâr izlerini hesaplar
 export function computeAnimatedWindParticles(windCorridorsGeoJson, phase = 0) {
   const features = windCorridorsGeoJson?.features;
   if (!Array.isArray(features) || features.length === 0) {
@@ -105,7 +145,7 @@ export function computeAnimatedWindParticles(windCorridorsGeoJson, phase = 0) {
   }
 
   const particleFeatures = [];
-  const streakLength = 0.34; // Eğrinin %34'ü uzunluğunda akan iz
+  const streakLength = 0.34;
 
   features.forEach((stream, idx) => {
     const pts = stream?.geometry?.coordinates;
@@ -127,15 +167,57 @@ export function computeAnimatedWindParticles(windCorridorsGeoJson, phase = 0) {
     if (slice.length >= 2) {
       particleFeatures.push({
         type: 'Feature',
-        properties: {
-          id: `wind-particle-${idx}`,
-        },
-        geometry: {
-          type: 'LineString',
-          coordinates: slice,
-        },
+        properties: { id: `wind-particle-${idx}` },
+        geometry: { type: 'LineString', coordinates: slice },
       });
     }
+  });
+
+  return { type: 'FeatureCollection', features: particleFeatures };
+}
+
+// Gökyüzünden zemine doğru eğimli akan parlak güneş fotonlarını hesaplar
+export function computeAnimatedSolarParticles(solarRaysGeoJson, phase = 0) {
+  const features = solarRaysGeoJson?.features;
+  if (!Array.isArray(features) || features.length === 0) {
+    return { type: 'FeatureCollection', features: [] };
+  }
+
+  const particleFeatures = [];
+  const pulseLen = 0.32;
+
+  features.forEach((ray, idx) => {
+    const coords = ray?.geometry?.coordinates;
+    if (!Array.isArray(coords) || coords.length < 2) return;
+
+    const p0 = coords[0];
+    const p1 = coords[coords.length - 1];
+
+    const staggeredPhase = (phase + idx * 0.17) % 1;
+    const head = staggeredPhase * (1 + pulseLen);
+    const tail = head - pulseLen;
+
+    const t0 = Math.max(0, Math.min(1, tail));
+    const t1 = Math.max(0, Math.min(1, head));
+    if (t1 - t0 <= 0.03) return;
+
+    const startPt = [
+      p0[0] + (p1[0] - p0[0]) * t0,
+      p0[1] + (p1[1] - p0[1]) * t0,
+    ];
+    const endPt = [
+      p0[0] + (p1[0] - p0[0]) * t1,
+      p0[1] + (p1[1] - p0[1]) * t1,
+    ];
+
+    particleFeatures.push({
+      type: 'Feature',
+      properties: { id: `solar-pulse-${idx}` },
+      geometry: {
+        type: 'LineString',
+        coordinates: [startPt, endPt],
+      },
+    });
   });
 
   return {
@@ -292,11 +374,12 @@ export function normalizeExternalEnvironmentData(rawPayload) {
           );
           const uv = Number(item.uv_index ?? Number((wm2 / 130).toFixed(1)));
           const azimuth = Number(item.sun_azimuth_deg ?? item.azimuth ?? 215);
+          const elevation = Number(item.sun_elevation_deg ?? item.elevation ?? 38);
           const lng = Number(item.longitude ?? item.lon ?? item.lng ?? 32.638);
           const lat = Number(item.latitude ?? item.lat ?? 41.206);
           const coords = Array.isArray(item.coordinates)
             ? item.coordinates
-            : createDirectionalRayCoords(lng, lat, azimuth, 0.0028);
+            : createSlantedSolarRayCoords(lng, lat, azimuth, elevation, 1, 0);
 
           return {
             type: 'Feature',
@@ -305,6 +388,7 @@ export function normalizeExternalEnvironmentData(rawPayload) {
               solar_radiation_wm2: wm2,
               uv_index: uv,
               sun_azimuth_deg: azimuth,
+              sun_elevation_deg: elevation,
               is_primary: true,
               latitude: lat,
               longitude: lng,
@@ -321,7 +405,6 @@ export function normalizeExternalEnvironmentData(rawPayload) {
   return result;
 }
 
-// Kullanıcının haritada seçtiği [lng, lat] koordinatı çevresinde kompakt, sade ve akışkan katmanlar üretir
 export function buildVisualLayersForCoordinate(
   lng,
   lat,
@@ -348,7 +431,9 @@ export function buildVisualLayersForCoordinate(
 
   const solarWm2 = extSolar?.solar_radiation_wm2 ?? (755 + (seed % 90));
   const uvIndex = extSolar?.uv_index ?? Number((solarWm2 / 130).toFixed(1));
-  const sunAzimuth = extSolar?.sun_azimuth_deg ?? 215;
+  // Güneşin gökyüzündeki eğimli geliş açısı (güneybatı-güneydoğu yayından yukarıdan eğimli iniş)
+  const sunAzimuth = extSolar?.sun_azimuth_deg ?? (195 + (seed % 35));
+  const sunElevation = extSolar?.sun_elevation_deg ?? 38;
 
   const hasExternal = Boolean(externalNormalized && !externalNormalized.meta?.is_mock);
   const meta = {
@@ -358,7 +443,7 @@ export function buildVisualLayersForCoordinate(
     timestamp: new Date().toISOString(),
   };
 
-  // 1. Kompakt Hava Kirliliği Alanı (yalnızca Hava Kirliliği açıkken görünür)
+  // 1. Kompakt Hava Kirliliği Alanı
   const zonesGeoJson = {
     meta,
     type: 'FeatureCollection',
@@ -435,8 +520,8 @@ export function buildVisualLayersForCoordinate(
     })),
   };
 
-  // 3. Sade Güneş Işınları (Çembersiz — yalnızca 4 ince ışık çizgisi ve parıltı efekti)
-  const solarOffsets = [-0.00045, -0.00015, 0.00015, 0.00045].map((o) => o * scale);
+  // 3. Güneşin Açısından Yukarıdan Eğimli Vuran 5 Işın Demeti
+  const solarOffsets = [-0.00056, -0.00028, 0, 0.00028, 0.00056].map((o) => o * scale);
   const solarRaysGeoJson = {
     meta,
     type: 'FeatureCollection',
@@ -447,17 +532,19 @@ export function buildVisualLayersForCoordinate(
         solar_radiation_wm2: solarWm2,
         uv_index: uvIndex,
         sun_azimuth_deg: sunAzimuth,
-        is_primary: idx === 1,
+        sun_elevation_deg: sunElevation,
+        is_primary: idx === 2,
         latitude: lat,
         longitude: lng,
       },
       geometry: {
         type: 'LineString',
-        coordinates: createDirectionalRayCoords(
+        coordinates: createSlantedSolarRayCoords(
           lng,
           lat,
           sunAzimuth,
-          0.0028 * scale,
+          sunElevation,
+          scale,
           offset
         ),
       },
@@ -477,6 +564,7 @@ export function buildVisualLayersForCoordinate(
       solar_radiation_wm2: solarWm2,
       uv_index: uvIndex,
       sun_azimuth_deg: sunAzimuth,
+      sun_elevation_deg: sunElevation,
       source: meta.source,
       is_mock: meta.is_mock,
       is_simulated: meta.is_simulated,

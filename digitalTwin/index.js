@@ -18,9 +18,11 @@ export {
 } from './environment/EnvironmentLayer';
 export {
   buildVisualLayersForCoordinate,
+  computeAnimatedSolarParticles,
   computeAnimatedWindParticles,
   createCirclePolygonCoords,
   createDirectionalRayCoords,
+  createSlantedSolarRayCoords,
   createWindyStreamlineCoords,
   FALLBACK_POLLUTION_POINTS_GEOJSON,
   FALLBACK_SOLAR_RAYS_GEOJSON,

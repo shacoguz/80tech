@@ -18,6 +18,7 @@ import {
 } from '../environment/EnvironmentLayer';
 import {
   buildVisualLayersForCoordinate,
+  computeAnimatedSolarParticles,
   computeAnimatedWindParticles,
   FALLBACK_POLLUTION_POINTS_GEOJSON,
   FALLBACK_SOLAR_RAYS_GEOJSON,
@@ -386,6 +387,7 @@ export function CityMap3D({
   const externalNormalizedRef = useRef(null);
   const selectedCoordRef = useRef(null);
   const windCurvesRef = useRef(null);
+  const solarRaysRef = useRef(null);
 
   const [selectedBuildingId, setSelectedBuildingId] = useState(null);
   const [selectedCoordPopup, setSelectedCoordPopup] = useState(null);
@@ -412,6 +414,7 @@ export function CityMap3D({
     );
 
     windCurvesRef.current = built.windCorridorsGeoJson;
+    solarRaysRef.current = built.solarRaysGeoJson;
 
     if (map) {
       const envSource = map.getSource('ecotwin-env-zones');
@@ -579,6 +582,15 @@ export function CityMap3D({
     } catch (_) {}
   }, [isNightMode, showSolarRays]);
 
+  const handleToggleDayNight = () => {
+    setIsNightMode((prev) => {
+      const nextIsNight = !prev;
+      // Gece görünümüne geçince güneş ışınları otomatik kapanır, gündüze geçince açılır
+      setShowSolarRays(!nextIsNight);
+      return nextIsNight;
+    });
+  };
+
   const handleToggleSimulation = () => {
     setSimulationMode((prev) => {
       const next = !prev;
@@ -618,6 +630,7 @@ export function CityMap3D({
 
     let animationFrameId = null;
     let windPhase = 0;
+    let solarPhase = 0;
     let lastTime = performance.now();
 
     let map;
@@ -760,7 +773,7 @@ export function CityMap3D({
         });
       }
 
-      // Windy benzeri sürekli akışkan rüzgâr ve güneş ışını parıltı döngüsü
+      // Windy rüzgâr + güneş foton akışı animasyon döngüsü
       const animateEnvironmentEffects = (now) => {
         const dt = now - lastTime;
         lastTime = now;
@@ -775,11 +788,14 @@ export function CityMap3D({
           }
         }
 
-        if (showSolarRaysRef.current && windCurvesRef.current && map.getLayer('ecotwin-solar-beams-glow')) {
-          const pulse = 0.18 + ((Math.sin(now * 0.0032) + 1) / 2) * 0.14;
-          try {
-            map.setPaintProperty('ecotwin-solar-beams-glow', 'line-opacity', pulse);
-          } catch (_) {}
+        if (showSolarRaysRef.current && solarRaysRef.current) {
+          solarPhase = (solarPhase + dt * 0.00068) % 1;
+          const solarParticleSource = map.getSource('ecotwin-solar-particles');
+          if (solarParticleSource) {
+            solarParticleSource.setData(
+              computeAnimatedSolarParticles(solarRaysRef.current, solarPhase)
+            );
+          }
         }
 
         animationFrameId = requestAnimationFrame(animateEnvironmentEffects);
@@ -1044,7 +1060,7 @@ export function CityMap3D({
 
           <button
             type="button"
-            onClick={() => setIsNightMode((prev) => !prev)}
+            onClick={handleToggleDayNight}
             style={{
               padding: '5px 11px',
               fontSize: '12px',
