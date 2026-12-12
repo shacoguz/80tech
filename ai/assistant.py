@@ -23,19 +23,36 @@ def _build_initial_analysis_prompt(
     forecast_summary: dict[str, Any] | None,
     recommendations_summary: dict[str, Any] | None,
 ) -> str:
+    compact_analysis: dict[str, Any] = {}
+    if isinstance(analysis_summary, dict):
+        compact_analysis = {
+            "summary": analysis_summary.get("summary"),
+            "zones": [
+                {
+                    "name": z.get("location_name"),
+                    "aqi": z.get("aqi"),
+                    "pm25": z.get("pm25"),
+                    "wind_speed_ms": z.get("wind_speed_ms"),
+                    "eco_risk_score": z.get("eco_risk_score"),
+                }
+                for z in (analysis_summary.get("zones") or [])[:3]
+                if isinstance(z, dict)
+            ],
+        }
+
     payload = {
-        "analysis": analysis_summary or {},
-        "forecast": forecast_summary or {},
-        "recommendations": recommendations_summary or {},
+        "analysis": compact_analysis,
+        "forecast_trend": (forecast_summary or {}).get("trend"),
+        "scores": (recommendations_summary or {}).get("topic_scores"),
+        "architectural_guidance": (recommendations_summary or {}).get("architectural_guidance"),
     }
     return (
-        "Sen EcoTwin AI kentsel ikiz ve ekolojik tasarım danışmanısın.\n"
-        "Görevin kısa, net ve gereksiz detaylara boğmadan kullanıcıya şu 3 şeyi sunmaktır:\n"
-        "1. **Bölge Özeti & Skor Gerekçesi:** Hava kalitesi, rüzgâr, güneş ve 0-100 puanların hangi verilere/eşiklere göre çıktığını 3-4 kısa maddede özetle.\n"
-        "2. **Bu Alan Neye Elverişli & Neler Kurulabilir?:** Elimizdeki verilere göre bu konumda nelerin kurulabileceğini kısa maddelerle söyle.\n"
-        "3. **Tek Soru:** En sonda sadece **'Siz ise bu alanda ne yapmayı düşünüyorsunuz?'** diye sor (ör. yeni ev yapmak, var olan evi iyileştirmek, bahçeye bitki/ağaç ekmek, ev içi/balkon düzenlemek).\n"
-        "Uzun paragraflar yazma, bağlamda olmayan sayıları uydurma, Türkçe yaz.\n"
-        f"Veriler:\n{json.dumps(payload, ensure_ascii=False, default=str)}"
+        "Sen EcoTwin AI danışmanısın. ÇOK KISA ve ÖZ yaz (maksimum 150 kelime, uzun açıklama yapma).\n"
+        "Şu 3 başlığı tek cümlelik/kısa maddelerle ver:\n"
+        "1. **Özet & Puanlar:** Puanları ve temel sebebi 2-3 kısa maddede yaz.\n"
+        "2. **Neye Elverişli / Ne Kurulur:** 2 kısa madde yaz.\n"
+        "3. **Soru:** En sonda sadece 'Siz ise bu alanda ne yapmayı düşünüyorsunuz?' de.\n"
+        f"Veri:\n{json.dumps(payload, ensure_ascii=False, default=str)}"
     )
 
 
