@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from typing import Any
 
 from dotenv import load_dotenv
 
+from intervention_engine import optimize_interventions, simulate_what_if
 from recommendations import generate_recommendations
 
 load_dotenv()
@@ -16,6 +18,59 @@ INTENT_OPTIONS: list[dict[str, str]] = [
     {"id": "garden_landscape", "label": "Bahçe / dış alan bitkilendirmek"},
     {"id": "indoor_balcony", "label": "Ev içi / balkon düzenlemek"},
 ]
+
+
+def _extract_records_from_analysis(analysis_summary: dict[str, Any] | None) -> list[dict[str, Any]] | None:
+    if not isinstance(analysis_summary, dict):
+        return None
+    zones = analysis_summary.get("zones")
+    if isinstance(zones, list) and zones and all(isinstance(z, dict) for z in zones):
+        return zones
+    return None
+
+
+def _run_decision_support_if_requested(
+    user_message: str,
+    analysis_summary: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    lower = (user_message or "").lower()
+    records = _extract_records_from_analysis(analysis_summary)
+
+    tree_match = re.search(r"(\d+)\s*(?:ağaç|agac)", lower)
+    solar_match = re.search(r"(\d+)\s*(?:bina|binaya|çatı|cati).*(?:ges|güneş|gunes|panel)", lower)
+    close_traffic = any(
+        k in lower
+        for k in ("trafiğe kapat", "trafige kapat", "araç trafiği", "arac trafigi", "yayalaştır", "yayalastir")
+    )
+    wants_opt = any(
+        k in lower
+        for k in ("hangi mahalleye", "öncelik", "oncelik", "optimiz", "bütçe", "butce", "müdahale", "mudahale")
+    )
+
+    add_trees = (
+        int(tree_match.group(1))
+        if tree_match
+        else (500 if ("ağaç" in lower or "agac" in lower) and ("ekle" in lower or "dik" in lower or "senaryo" in lower) else 0)
+    )
+    solar_buildings = (
+        int(solar_match.group(1))
+        if solar_match
+        else (20 if ("güneş" in lower or "gunes" in lower or "panel" in lower) and ("koy" in lower or "kur" in lower or "senaryo" in lower) else 0)
+    )
+
+    result: dict[str, Any] = {}
+    if any((add_trees > 0, solar_buildings > 0, close_traffic)):
+        result["what_if"] = simulate_what_if(
+            records=records,
+            zone_index=0,
+            add_trees=add_trees,
+            solar_buildings=solar_buildings,
+            close_street_traffic=close_traffic,
+        )
+    if wants_opt:
+        result["optimization"] = optimize_interventions(records=records, budget_units=100.0)
+
+    return result or None
 
 
 def _build_initial_analysis_prompt(
@@ -62,11 +117,13 @@ def _build_chat_prompt(
     analysis_summary: dict[str, Any] | None = None,
     forecast_summary: dict[str, Any] | None = None,
     recommendations_summary: dict[str, Any] | None = None,
+    decision_support: dict[str, Any] | None = None,
 ) -> str:
     payload = {
         "analysis": analysis_summary or {},
         "forecast": forecast_summary or {},
         "recommendations": recommendations_summary or {},
+        "decision_support": decision_support or {},
         "conversation_history": (history or [])[-8:],
         "latest_user_message": user_message,
     }
@@ -74,10 +131,11 @@ def _build_chat_prompt(
         "Sen EcoTwin AI kentsel ikiz ve ekolojik tasarım danışmanısın. Kısa, net ve doğrudan uygulanabilir cevap ver.\n"
         "KESİN KURALLAR:\n"
         "1. **Veriyi Kullanıcıya Sorma, Kendin Kullan:** Elimizde bu konumun canlı güneş yönü/açısı, güneş radyasyonu, rüzgâr yönü/hızı, hava kalitesi ve toprak verileri ZATEN VAR. Kullanıcıya asla 'güneş ne taraftan geliyor?', 'balkonun ne tarafa bakıyor?', 'çatı tipin ne?', 'kaç m²?' veya 'bütçen ne?' gibi sorular SORMA. Bağlamdaki verilere bakıp güneşin/rüzgârın yönünü kendin söyleyerek doğrudan öneri ver.\n"
-        "2. **Ev İçi vs Dış Mekan Bitki Ayrımı:**\n"
+        "2. **Simülasyon ve Optimizasyon Verisi Varsa Kullan:** `decision_support` içinde `what_if` veya `optimization` varsa, önce/sonra farklarını (risk, AQI, CO2 kazanımı veya öncelikli bölge/müdahale) net ve kısa şekilde aktar.\n"
+        "3. **Ev İçi vs Dış Mekan Bitki Ayrımı:**\n"
         "   - Kullanıcı **ev içinde veya balkonda** bitki/iyileştirme istiyorsa: Ev tipi / saksıya uygun bitkiler öner (ör. hava temizleyici paşa kılıcı, barış çiçeği, kurdele çiçeği; güneş alan balkon için lavanta, biberiye).\n"
         "   - Kullanıcı **dışarıya, bahçeye veya arsaya** ekim/yapı istiyorsa: Dış mekâna uygun ağaç ve bitkiler öner (ör. ıhlamur, akçaağaç, gürgen, lavanta, biberiye, yağmur bahçesi) ve yeni ev yapılacaksa cephe yönü (Güney / Güney-Doğu) ile kat sınırını (2-3 kat) net belirt.\n"
-        "3. **Kısa Tut:** Cevabı uzatma, en fazla 4-5 kısa maddeyle bitir. Bütçe, metrekare veya teknik sorgu açma; sadece en sonda tek cümleyle 'Başka bir planınız veya sormak istediğiniz bir şey var mı?' de.\n"
+        "4. **Kısa Tut:** Cevabı uzatma, en fazla 4-5 kısa maddeyle bitir. Bütçe, metrekare veya teknik sorgu açma; sadece en sonda tek cümleyle 'Başka bir planınız veya sormak istediğiniz bir şey var mı?' de.\n"
         "Bağlamda olmayan sensör verilerini uydurma; Türkçe yaz.\n"
         f"Sohbet Bağlamı:\n{json.dumps(payload, ensure_ascii=False, default=str)}"
     )
@@ -113,7 +171,7 @@ def _call_openai(prompt: str) -> str | None:
             messages=[
                 {
                     "role": "system",
-                    "content": "Elindeki canlı konum/güneş/rüzgâr verilerine göre doğrudan, kısa ve net öneri veren EcoTwin AI danışmanısın; kullanıcıya m², bütçe veya güneş yönü sormazsın.",
+                    "content": "Elindeki canlı konum/güneş/rüzgâr/simülasyon verilerine göre doğrudan, kısa ve net öneri veren EcoTwin AI danışmanısın; kullanıcıya m², bütçe veya güneş yönü sormazsın.",
                 },
                 {"role": "user", "content": prompt},
             ],
@@ -142,7 +200,24 @@ def _fallback_opening(rec_bundle: dict[str, Any]) -> str:
     )
 
 
-def _fallback_chat(user_message: str, rec_bundle: dict[str, Any]) -> str:
+def _fallback_chat(
+    user_message: str,
+    rec_bundle: dict[str, Any],
+    decision_support: dict[str, Any] | None = None,
+) -> str:
+    if isinstance(decision_support, dict):
+        lines: list[str] = []
+        if isinstance(decision_support.get("what_if"), dict):
+            lines.append(f"- **Senaryo Etkisi:** {decision_support['what_if'].get('summary', '')}")
+        if isinstance(decision_support.get("optimization"), dict):
+            lines.append(f"- **Öncelik & Optimizasyon:** {decision_support['optimization'].get('headline', '')}")
+        if lines:
+            return (
+                "Canlı simülasyon ve optimizasyon sonuçları:\n"
+                + "\n".join(lines)
+                + "\n\nBaşka bir planınız veya sormak istediğiniz bir şey var mı?"
+            )
+
     lower = user_message.lower()
     arch = rec_bundle.get("architectural_guidance", {}).get("new_construction", {})
     facing = arch.get("recommended_facing_direction", "Güney / Güney-Doğu")
@@ -227,7 +302,8 @@ def ask_assistant(
     force_mock: bool = False,
 ) -> dict[str, Any]:
     """
-    Concise multi-turn interactive chatbot turn grounded directly in live sensor/location data.
+    Concise multi-turn interactive chatbot turn grounded directly in live sensor/location data
+    and optional what-if/optimization engine outputs.
     """
     clean_message = (user_message or "").strip()
     if not clean_message:
@@ -248,6 +324,11 @@ def ask_assistant(
             force_mock=force_mock,
         )
 
+    decision_support = _run_decision_support_if_requested(
+        user_message=clean_message,
+        analysis_summary=analysis_summary,
+    )
+
     if not force_mock:
         prompt = _build_chat_prompt(
             user_message=clean_message,
@@ -255,6 +336,7 @@ def ask_assistant(
             analysis_summary=analysis_summary,
             forecast_summary=forecast_summary,
             recommendations_summary=rec_bundle,
+            decision_support=decision_support,
         )
         providers = ["openai", "gemini"] if prefer_provider == "openai" else ["gemini", "openai"]
         for provider in providers:
@@ -266,10 +348,12 @@ def ask_assistant(
                     "provider": provider,
                     "reply": reply_text,
                     "suggested_intents": INTENT_OPTIONS,
+                    "decision_support": decision_support,
                     "context_used": {
                         "has_analysis": analysis_summary is not None,
                         "has_forecast": forecast_summary is not None,
                         "has_recommendations": True,
+                        "has_decision_support": decision_support is not None,
                         "history_turns": len(history or []),
                     },
                 }
@@ -278,12 +362,14 @@ def ask_assistant(
         "status": "ok",
         "is_mock": True,
         "provider": "mock",
-        "reply": _fallback_chat(clean_message, rec_bundle),
+        "reply": _fallback_chat(clean_message, rec_bundle, decision_support=decision_support),
         "suggested_intents": INTENT_OPTIONS,
+        "decision_support": decision_support,
         "context_used": {
             "has_analysis": analysis_summary is not None,
             "has_forecast": forecast_summary is not None,
             "has_recommendations": True,
+            "has_decision_support": decision_support is not None,
             "history_turns": len(history or []),
         },
     }
