@@ -1,14 +1,19 @@
 import React, { useEffect, useRef, useState } from 'react';
 import maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
+import {
+  FALLBACK_BUILDINGS_GEOJSON,
+  getBuildingColorExpression,
+  registerBuildingLayer,
+} from '../buildings/BuildingLayer';
 
-// Sözleşme Bölüm 5.1 & 5.4 uyumlu çevrimdışı yedek veri (Backend bağlanana kadar)
+// Sözleşme Bölüm 5.1 & 5.4 uyumlu çevrimdışı bölge yedek verisi
 const FALLBACK_ZONES_GEOJSON = {
   meta: {
     source: 'SampleData',
     is_mock: true,
     is_simulated: false,
-    timestamp: '2026-12-12T17:20:00Z',
+    timestamp: '2026-12-12T17:30:00Z',
   },
   type: 'FeatureCollection',
   features: [
@@ -40,13 +45,16 @@ const FALLBACK_ZONES_GEOJSON = {
 
 export function CityMap3D({
   zonesGeoJson = FALLBACK_ZONES_GEOJSON,
+  buildingsGeoJson = FALLBACK_BUILDINGS_GEOJSON,
   initialCenter = [29.0375, 40.9912],
-  initialZoom = 15.5,
+  initialZoom = 16.2,
   onSelectLocation,
+  onSelectBuilding,
 }) {
   const mapContainerRef = useRef(null);
   const mapRef = useRef(null);
-  const [selectedId, setSelectedId] = useState(null);
+  const [selectedZoneId, setSelectedZoneId] = useState(null);
+  const [selectedBuildingId, setSelectedBuildingId] = useState(null);
 
   useEffect(() => {
     if (!mapContainerRef.current || mapRef.current) return;
@@ -56,8 +64,8 @@ export function CityMap3D({
       style: 'https://tiles.openfreemap.org/styles/liberty',
       center: initialCenter,
       zoom: initialZoom,
-      pitch: 50,
-      bearing: -15,
+      pitch: 55,
+      bearing: -18,
       antialias: true,
     });
 
@@ -74,13 +82,8 @@ export function CityMap3D({
         type: 'fill',
         source: 'ecotwin-zones',
         paint: {
-          'fill-color': [
-            'case',
-            ['==', ['get', 'id'], selectedId || ''],
-            '#10b981',
-            '#f59e0b',
-          ],
-          'fill-opacity': 0.35,
+          'fill-color': '#f59e0b',
+          'fill-opacity': 0.22,
         },
       });
 
@@ -94,12 +97,26 @@ export function CityMap3D({
         },
       });
 
+      // 3D Bina katmanını ekle
+      registerBuildingLayer(map, buildingsGeoJson, (buildingData) => {
+        setSelectedBuildingId(buildingData.id);
+        if (onSelectBuilding) {
+          onSelectBuilding(buildingData);
+        }
+      });
+
       map.on('click', 'ecotwin-zones-fill', (e) => {
+        // Kullanıcı 3D binaya tıkladıysa mahalle seçimini tetikleme
+        const buildingHits = map.queryRenderedFeatures(e.point, {
+          layers: ['ecotwin-buildings-3d'],
+        });
+        if (buildingHits.length > 0) return;
+
         const feature = e.features?.[0];
         if (!feature) return;
 
         const props = feature.properties;
-        setSelectedId(props.id);
+        setSelectedZoneId(props.id);
 
         if (onSelectLocation) {
           onSelectLocation({
@@ -132,11 +149,17 @@ export function CityMap3D({
     const map = mapRef.current;
     if (!map || !map.isStyleLoaded()) return;
 
-    const source = map.getSource('ecotwin-zones');
-    if (source) {
-      source.setData(zonesGeoJson);
-    }
+    const zoneSource = map.getSource('ecotwin-zones');
+    if (zoneSource) zoneSource.setData(zonesGeoJson);
   }, [zonesGeoJson]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !map.isStyleLoaded()) return;
+
+    const buildingSource = map.getSource('ecotwin-buildings');
+    if (buildingSource) buildingSource.setData(buildingsGeoJson);
+  }, [buildingsGeoJson]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -144,16 +167,30 @@ export function CityMap3D({
 
     map.setPaintProperty('ecotwin-zones-fill', 'fill-color', [
       'case',
-      ['==', ['get', 'id'], selectedId || ''],
+      ['==', ['get', 'id'], selectedZoneId || ''],
       '#10b981',
       '#f59e0b',
     ]);
-  }, [selectedId]);
+  }, [selectedZoneId]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !map.getLayer('ecotwin-buildings-3d')) return;
+
+    map.setPaintProperty(
+      'ecotwin-buildings-3d',
+      'fill-extrusion-color',
+      getBuildingColorExpression(selectedBuildingId)
+    );
+  }, [selectedBuildingId]);
+
+  const isMockActive =
+    zonesGeoJson?.meta?.is_mock || buildingsGeoJson?.meta?.is_mock;
 
   return (
     <div className="relative w-full h-full min-h-[500px] rounded-xl overflow-hidden border border-slate-700">
       <div ref={mapContainerRef} className="w-full h-full" />
-      {zonesGeoJson?.meta?.is_mock && (
+      {isMockActive && (
         <span className="absolute bottom-3 left-3 bg-amber-950/90 text-amber-200 text-xs px-2.5 py-1 rounded border border-amber-700">
           Mock Veri Aktif (SampleData)
         </span>
