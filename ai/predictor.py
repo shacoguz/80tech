@@ -14,7 +14,7 @@ def generate_mock_series(
     noise_std: float = 4.0,
     seed: int = 42,
 ) -> list[dict[str, Any]]:
-    """Generate mock daily resource/consumption records for standalone testing."""
+    """Generate mock daily records for standalone testing ONLY (predict_series(use_mock=True))."""
     rng = np.random.default_rng(seed)
     base_date = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(
         days=periods
@@ -66,11 +66,21 @@ def _extract_series(
     return df
 
 
+MIN_POINTS_DEFAULT = 12
+
+
+def insufficient_data(reason: str, history_count: int = 0) -> dict[str, Any]:
+    return {"status": "insufficient_data", "is_mock": False, "reason": reason, "history_count": history_count,
+            "forecasts": [], "trend": None}
+
+
 def predict_series(
     records: list[dict[str, Any]] | pd.DataFrame | None = None,
-    horizon_days: int = 7,
+    horizon_days: int = 7,  # number of forecast STEPS (step length is inferred from the timestamps)
     value_key: str = "value",
     timestamp_key: str = "timestamp",
+    use_mock: bool = False,
+    min_points: int = MIN_POINTS_DEFAULT,
 ) -> dict[str, Any]:
     """
     Forecast future values using damped linear trend + recent rolling baseline.
@@ -81,10 +91,24 @@ def predict_series(
     if horizon_days < 1:
         raise ValueError("horizon_days must be at least 1.")
 
+    if records is None and not use_mock:
+        return insufficient_data("no series provided (mock series only in explicit test mode)")
     used_mock = records is None
-    df = _extract_series(records=records, value_key=value_key, timestamp_key=timestamp_key)
+    try:
+        df = _extract_series(records=records, value_key=value_key, timestamp_key=timestamp_key)
+    except (ValueError, KeyError) as exc:
+        return insufficient_data(str(exc))
     values = df[value_key].to_numpy(dtype=float)
     n = len(values)
+    if n < min_points and not used_mock:
+        return insufficient_data(f"only {n} valid points (minimum {min_points})", n)
+
+    # Adım aralığı veriden çıkarılır (saatlik seri -> saatlik tahmin); yoksa 1 gün.
+    step_delta = timedelta(days=1)
+    if timestamp_key in df.columns and df[timestamp_key].notna().sum() >= 2:
+        diffs = df[timestamp_key].dropna().diff().dropna()
+        if not diffs.empty and diffs.median() > pd.Timedelta(0):
+            step_delta = pd.Timedelta(diffs.median()).to_pytimedelta()
 
     # Estimate slope over available history (clamped for short hackathon series)
     if n >= 2:
@@ -115,7 +139,7 @@ def predict_series(
         forecasts.append(
             {
                 "step": step,
-                "timestamp": (last_ts + timedelta(days=step)).isoformat(),
+                "timestamp": (last_ts + step_delta * step).isoformat(),
                 "predicted_value": round(float(projected), 2),
                 "lower_bound": round(max(0.0, float(projected - margin)), 2),
                 "upper_bound": round(float(projected + margin), 2),
@@ -136,7 +160,15 @@ def predict_series(
         "status": "ok",
         "is_mock": used_mock,
         "history_count": n,
-        "horizon_days": horizon_days,
+        # horizon_days = gerçek süre (gün); parametre adı uyumluluk için korunur ve ADIM sayısıdır.
+        "horizon_days": round(horizon_days * step_delta.total_seconds() / 86400, 3),
+        "horizon_hours": round(horizon_days * step_delta.total_seconds() / 3600, 2),
+        "horizon_steps": horizon_days,
+        "step_hours": round(step_delta.total_seconds() / 3600, 3),
+        "method": "experimental damped linear trend (short-term, not a validated model)",
+        "is_experimental": True,
+        "interval_note": ("lower/upper bounds are a heuristic ±1.28·std band, not a calibrated "
+                          "statistical confidence interval"),
         "trend": trend,
         "slope_per_step": round(damped_slope, 4),
         "historical_total": historical_total,
@@ -156,14 +188,13 @@ def predict_from_analyzer_output(
 
     records = analysis_result.get(series_key)
     if records is None:
-        # Fallback to mock if analyzer output hasn't attached raw series yet
-        return predict_series(records=None, horizon_days=horizon_days)
+        return insufficient_data(f"analysis result has no '{series_key}' series")
 
     return predict_series(records=records, horizon_days=horizon_days)
 
 
 if __name__ == "__main__":
-    sample_forecast = predict_series(records=None, horizon_days=5)
+    sample_forecast = predict_series(records=None, horizon_days=5, use_mock=True)
     print("Mock prediction status:", sample_forecast["status"], "| trend:", sample_forecast["trend"])
     for row in sample_forecast["forecasts"]:
         print(row)

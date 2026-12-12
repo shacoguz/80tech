@@ -11,7 +11,10 @@ from normalizer import HEALTHY_BENCHMARKS, evaluate_metric_health, normalize_rec
 DEFAULT_SYSTEM_LOSS_RATIO = 0.14  # Sözleşme Bölüm 10.3: ~%14 sistem kaybı
 DEFAULT_PANEL_EFFICIENCY = 0.20  # %20 tipik panel verimliliği (varsayım)
 DEFAULT_PEAK_SUN_FACTOR = 0.15  # 1000 W/m2 referansına göre kWp ölçek çarpanı
-DEFAULT_EFFECTIVE_SUN_HOURS_YEAR = 1400.0  # Yıllık eşdeğer güneşlenme saati (varsayım)
+USABLE_ROOF_RATIO = 0.65  # Çatı erişim/gölge payı (varsayım, yalnızca çatı alanı biliniyorsa)
+# EcoRisk bileşen ağırlıkları (orijinal algoritma). Eksik bileşenlerde ağırlıklar orantılı normalleştirilir.
+RISK_WEIGHTS = {"aqi": 0.35, "pm25": 0.25, "no2": 0.15, "heat": 0.15, "stagnation": 0.10}
+MIN_RISK_COVERAGE = 0.5  # mevcut bileşen ağırlığı bunun altındaysa puan üretilmez (None)
 DEFAULT_CO2_KG_PER_KWH = 0.44  # MWh -> ton CO2 dönüşümü için referans faktör (varsayım)
 
 MOCK_RECORDS: list[dict[str, Any]] = [
@@ -88,7 +91,8 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
-def _build_meta(is_mock: bool, source: str = "SampleData") -> dict[str, Any]:
+def _build_meta(is_mock: bool, source: str | None = None) -> dict[str, Any]:
+    source = source or ("SampleData" if is_mock else "EcoTwin backend location profile")
     return {
         "source": source,
         "is_mock": is_mock,
@@ -97,7 +101,7 @@ def _build_meta(is_mock: bool, source: str = "SampleData") -> dict[str, Any]:
     }
 
 
-def _safe_float(value: Any, default: float) -> float:
+def _safe_float(value: Any, default: float | None = None) -> float | None:
     try:
         if value is None or (isinstance(value, float) and np.isnan(value)):
             return default
@@ -108,17 +112,58 @@ def _safe_float(value: Any, default: float) -> float:
 
 def _normalize_records(
     records: list[dict[str, Any]] | None,
+    use_mock: bool = False,
 ) -> tuple[list[dict[str, Any]], bool]:
+    """Gerçek kayıtlar varsa onları kullanır. MOCK_RECORDS yalnızca use_mock=True ile (test/demo)."""
     if records and len(records) > 0:
         return normalize_records(records), False
-    return normalize_records(MOCK_RECORDS), True
+    if use_mock:
+        return normalize_records(MOCK_RECORDS), True
+    return [], False
+
+
+def compute_eco_risk(aqi: float | None, pm25: float | None, no2: float | None, temp_c: float | None,
+                     wind_ms: float | None) -> dict[str, Any]:
+    """Orijinal EcoRisk formülü; eksik bileşenler atlanır, kalan ağırlıklar orantılı normalleştirilir."""
+    risks: dict[str, float | None] = {
+        # Backend AQI = Avrupa AQI (100 = "aşırı kötü" eşiği) -> 100 risk
+        "aqi": None if aqi is None else float(np.clip(aqi, 0.0, 100.0)),
+        "pm25": None if pm25 is None else float(np.clip((pm25 / 75.0) * 100.0, 0.0, 100.0)),
+        "no2": None if no2 is None else float(np.clip((no2 / 100.0) * 100.0, 0.0, 100.0)),
+        "heat": None if temp_c is None else float(np.clip(((temp_c - 20.0) / 20.0) * 100.0, 0.0, 100.0)),
+        # Düşük rüzgâr hızı kirletici birikimini artırır
+        "stagnation": None if wind_ms is None else float(
+            np.clip(((5.0 - max(wind_ms, 0.1)) / 5.0) * 100.0, 0.0, 100.0)),
+    }
+    available = {k: v for k, v in risks.items() if v is not None}
+    coverage = sum(RISK_WEIGHTS[k] for k in available)
+    missing = [k for k, v in risks.items() if v is None]
+    if coverage < MIN_RISK_COVERAGE or not ({"aqi", "pm25"} & set(available)):
+        score = None
+    else:
+        score = float(np.clip(sum(RISK_WEIGHTS[k] * v for k, v in available.items()) / coverage, 0.0, 100.0))
+    level = None if score is None else ("high" if score >= 70.0 else "medium" if score >= 40.0 else "low")
+    return {
+        "eco_risk_score": None if score is None else round(score, 2),
+        "risk_level": level,
+        "data_coverage": round(coverage, 2),
+        "missing_components": missing,
+        "components": {k: (None if v is None else round(v, 2)) for k, v in risks.items()},
+        "weights": RISK_WEIGHTS,
+        "score_type": "heuristic",
+        "method": ("Proje kapsamında geliştirilmiş sezgisel değerlendirme (doğrulanmış sağlık/risk modeli değildir). "
+                   "Ağırlıklı EcoRisk (Avrupa AQI %35, PM2.5 %25, NO2 %15, sıcaklık %15, rüzgâr durgunluğu %10); eksik "
+                   "bileşenler çıkarılıp kalan ağırlıklar normalleştirilir. Kapsam < %50 veya AQI ve PM2.5 "
+                   "ikisi de yoksa puan null."),
+    }
 
 
 def calculate_eco_risk_dataframe(
     records: list[dict[str, Any]] | None = None,
+    use_mock: bool = False,
 ) -> tuple[pd.DataFrame, bool]:
     """Her bölge/kayıt için 0-100 aralığında EcoRisk Score hesaplar."""
-    raw_records, is_mock = _normalize_records(records)
+    raw_records, is_mock = _normalize_records(records, use_mock)
     rows: list[dict[str, Any]] = []
 
     for item in raw_records:
@@ -127,42 +172,18 @@ def calculate_eco_risk_dataframe(
         urb = item.get("urban_and_ecology", {})
         carb = item.get("climate_and_carbon", {})
 
-        aqi = _safe_float(env.get("aqi"), 50.0)
-        pm25 = _safe_float(env.get("pm25"), 15.0)
-        pm10 = _safe_float(env.get("pm10"), 35.0)
-        no2 = _safe_float(env.get("no2"), 25.0)
-        so2 = _safe_float(env.get("so2"), 18.0)
-        o3 = _safe_float(env.get("o3"), 65.0)
-        co = _safe_float(env.get("co"), 1.2)
-        temp_c = _safe_float(env.get("temperature_c"), 25.0)
-        wind_ms = max(_safe_float(env.get("wind_speed_ms"), 2.0), 0.1)
-
-        # Normalleştirilmiş risk bileşenleri (0-100)
-        aqi_risk = np.clip((aqi / 200.0) * 100.0, 0.0, 100.0)
-        pm25_risk = np.clip((pm25 / 75.0) * 100.0, 0.0, 100.0)
-        no2_risk = np.clip((no2 / 100.0) * 100.0, 0.0, 100.0)
-        heat_risk = np.clip(((temp_c - 20.0) / 20.0) * 100.0, 0.0, 100.0)
-        # Düşük rüzgâr hızı kirletici birikimini artırır
-        stagnation_risk = np.clip(((5.0 - wind_ms) / 5.0) * 100.0, 0.0, 100.0)
-
-        eco_risk_score = float(
-            np.clip(
-                0.35 * aqi_risk
-                + 0.25 * pm25_risk
-                + 0.15 * no2_risk
-                + 0.15 * heat_risk
-                + 0.10 * stagnation_risk,
-                0.0,
-                100.0,
-            )
-        )
-
-        if eco_risk_score >= 70.0:
-            risk_level = "high"
-        elif eco_risk_score >= 40.0:
-            risk_level = "medium"
-        else:
-            risk_level = "low"
+        aqi = _safe_float(env.get("aqi"))
+        pm25 = _safe_float(env.get("pm25"))
+        pm10 = _safe_float(env.get("pm10"))
+        no2 = _safe_float(env.get("no2"))
+        so2 = _safe_float(env.get("so2"))
+        o3 = _safe_float(env.get("o3"))
+        co = _safe_float(env.get("co"))
+        temp_c = _safe_float(env.get("temperature_c"))
+        wind_ms = _safe_float(env.get("wind_speed_ms"))
+        risk = compute_eco_risk(aqi, pm25, no2, temp_c, wind_ms)
+        eco_risk_score = risk["eco_risk_score"]
+        risk_level = risk["risk_level"]
 
         health_checks = item.get("health_checks") or {
             "aqi": evaluate_metric_health("aqi", aqi),
@@ -179,8 +200,8 @@ def calculate_eco_risk_dataframe(
             {
                 "location_id": str(loc.get("id", "unknown-zone")),
                 "location_name": str(loc.get("name", "Bilinmeyen Bölge")),
-                "latitude": _safe_float(loc.get("latitude"), 0.0),
-                "longitude": _safe_float(loc.get("longitude"), 0.0),
+                "latitude": _safe_float(loc.get("latitude")),
+                "longitude": _safe_float(loc.get("longitude")),
                 "province": loc.get("province"),
                 "district": loc.get("district"),
                 "neighborhood": loc.get("neighborhood"),
@@ -197,12 +218,12 @@ def calculate_eco_risk_dataframe(
                 "o3": o3,
                 "co": co,
                 "temperature_c": temp_c,
-                "humidity_pct": _safe_float(env.get("humidity_pct"), 55.0),
+                "humidity_pct": _safe_float(env.get("humidity_pct")),
                 "wind_speed_ms": wind_ms,
-                "wind_direction_deg": _safe_float(env.get("wind_direction_deg"), 45.0),
+                "wind_direction_deg": _safe_float(env.get("wind_direction_deg")),
                 "wind_gust_ms": env.get("wind_gust_ms"),
                 "prevailing_wind_direction": env.get("prevailing_wind_direction"),
-                "solar_radiation_wm2": _safe_float(env.get("solar_radiation_wm2"), 550.0),
+                "solar_radiation_wm2": _safe_float(env.get("solar_radiation_wm2")),
                 "building_height_m": urb.get("building_height_m"),
                 "floor_count": urb.get("floor_count"),
                 "building_count": urb.get("building_count"),
@@ -221,7 +242,10 @@ def calculate_eco_risk_dataframe(
                 "optimal_orientation": item.get("solar", {}).get("optimal_orientation"),
                 "optimal_tilt_deg": item.get("solar", {}).get("optimal_tilt_deg"),
                 "annual_co2_reduction_tons": carb.get("annual_co2_reduction_tons"),
-                "eco_risk_score": round(eco_risk_score, 2),
+                "eco_risk_score": eco_risk_score,
+                "eco_risk_data_coverage": risk["data_coverage"],
+                "eco_risk_missing_components": risk["missing_components"],
+                "eco_risk_components": risk["components"],
                 "risk_level": risk_level,
                 "health_checks": health_checks,
             }
@@ -229,7 +253,8 @@ def calculate_eco_risk_dataframe(
 
     df = pd.DataFrame(rows)
     if not df.empty:
-        df = df.sort_values(by="eco_risk_score", ascending=False).reset_index(drop=True)
+        df = df.sort_values(by="eco_risk_score", ascending=False, na_position="last").reset_index(drop=True)
+        df = df.astype(object).where(df.notna(), None)  # NaN -> None (JSON'da null)
     return df, is_mock
 
 
@@ -237,95 +262,83 @@ def evaluate_solar_potential(
     records: list[dict[str, Any]] | None = None,
     panel_efficiency: float = DEFAULT_PANEL_EFFICIENCY,
     system_loss_ratio: float = DEFAULT_SYSTEM_LOSS_RATIO,
-    effective_sun_hours_year: float = DEFAULT_EFFECTIVE_SUN_HOURS_YEAR,
     co2_kg_per_kwh: float = DEFAULT_CO2_KG_PER_KWH,
+    use_mock: bool = False,
 ) -> dict[str, Any]:
-    """Çatı alanı, ışınım, panel verimliliği ve sistem kayıplarıyla güneş potansiyelini sıralar."""
-    raw_records, is_mock = _normalize_records(records)
+    """Uzun dönem yıllık ışınıma (PVGIS, kWh/m2) göre güneş enerjisi potansiyeli.
+
+    Panel kurulumu zorunlu değildir: çatı alanı bilinmiyorsa yalnızca m2 başına değerler verilir.
+    Sabit güneşlenme saati veya varsayılan çatı alanı kullanılmaz.
+    """
+    raw_records, is_mock = _normalize_records(records, use_mock)
     loss_ratio = float(np.clip(system_loss_ratio, 0.0, 0.9))
     efficiency = float(np.clip(panel_efficiency, 0.05, 0.45))
 
     ranked_items: list[dict[str, Any]] = []
-
     for item in raw_records:
         loc = item.get("location", {})
         env = item.get("environment", {})
         solar_in = item.get("solar", {})
 
-        rooftop_m2 = max(_safe_float(solar_in.get("suitable_rooftop_m2"), 0.0), 0.0)
-        irradiance_wm2 = max(_safe_float(env.get("solar_radiation_wm2"), 500.0), 0.0)
+        annual_kwh_m2 = _safe_float(solar_in.get("annual_solar_irradiance"))
+        rooftop_m2 = _safe_float(solar_in.get("suitable_rooftop_m2"))
+        specific_yield = None if annual_kwh_m2 is None else annual_kwh_m2 * efficiency * (1.0 - loss_ratio)
+        suitability = None if annual_kwh_m2 is None else float(
+            np.clip((annual_kwh_m2 - 1000.0) / (2000.0 - 1000.0) * 100.0, 0.0, 100.0))
 
-        # Işınım oranı (1000 W/m2 STC referansına göre ölçeklenir)
-        irradiance_factor = np.clip(irradiance_wm2 / 1000.0, 0.2, 1.3)
-        usable_panel_ratio = 0.65  # Çatı erişim/gölge payı (varsayım)
-
-        estimated_kwp = (
-            rooftop_m2
-            * usable_panel_ratio
-            * efficiency
-            * DEFAULT_PEAK_SUN_FACTOR
-            * irradiance_factor
-            * 10.0
-        )
-        gross_mwh = (estimated_kwp * effective_sun_hours_year) / 1000.0
-        net_generation_mwh = gross_mwh * (1.0 - loss_ratio)
-        annual_co2_tons = (net_generation_mwh * 1000.0 * co2_kg_per_kwh) / 1000.0
-
-        # Uygunluk skoru: kapasite ve ışınımın normalize birleşimi (0-100)
-        suitability_score = float(
-            np.clip(
-                0.70 * np.clip(estimated_kwp / 3000.0, 0.0, 1.0) * 100.0
-                + 0.30 * np.clip(irradiance_wm2 / 1000.0, 0.0, 1.0) * 100.0,
-                0.0,
-                100.0,
-            )
-        )
+        capacity_kwp = generation_mwh = co2_tons = None
+        if rooftop_m2 is not None and rooftop_m2 > 0 and specific_yield is not None:
+            used_m2 = rooftop_m2 * USABLE_ROOF_RATIO
+            capacity_kwp = used_m2 * efficiency  # 1000 W/m2 STC
+            generation_mwh = used_m2 * specific_yield / 1000.0
+            co2_tons = generation_mwh * co2_kg_per_kwh
 
         ranked_items.append(
             {
                 "location_id": str(loc.get("id", "unknown-zone")),
                 "location_name": str(loc.get("name", "Bilinmeyen Bölge")),
-                "suitability_score": round(suitability_score, 2),
+                "suitability_score": None if suitability is None else round(suitability, 2),
+                "suitability_basis": "Yıllık yatay ışınım (PVGIS uzun dönem): 1000 kWh/m2 = 0, 2000 kWh/m2 = 100",
                 "inputs": {
-                    "suitable_rooftop_m2": round(rooftop_m2, 2),
-                    "solar_radiation_wm2": round(irradiance_wm2, 2),
+                    "annual_solar_irradiance_kwh_m2": annual_kwh_m2,
+                    "solar_radiation_wm2_now": _safe_float(env.get("solar_radiation_wm2")),
+                    "suitable_rooftop_m2": rooftop_m2,
                     "panel_efficiency": round(efficiency, 4),
                     "system_loss_ratio": round(loss_ratio, 4),
                 },
+                "specific_yield_kwh_per_m2_panel_year": None if specific_yield is None else round(specific_yield, 1),
                 "solar": {
-                    "suitable_rooftop_m2": round(rooftop_m2, 2),
-                    "estimated_capacity_kwp": round(float(estimated_kwp), 2),
-                    "annual_generation_mwh": round(float(net_generation_mwh), 2),
-                    "annual_co2_offset_tons": round(float(annual_co2_tons), 2),
+                    "suitable_rooftop_m2": rooftop_m2,
+                    "estimated_capacity_kwp": None if capacity_kwp is None else round(capacity_kwp, 2),
+                    "annual_generation_mwh": None if generation_mwh is None else round(generation_mwh, 2),
+                    "annual_co2_offset_tons": None if co2_tons is None else round(co2_tons, 2),
                 },
+                "note": None if rooftop_m2 else "Çatı alanı bilinmiyor: kurulum kapasitesi hesaplanmadı (panel zorunlu değil).",
             }
         )
 
-    df = pd.DataFrame(ranked_items)
-    if not df.empty:
-        df = df.sort_values(by="suitability_score", ascending=False).reset_index(drop=True)
-        sorted_items = df.to_dict(orient="records")
-        for idx, entry in enumerate(sorted_items, start=1):
-            entry["rank"] = idx
-    else:
-        sorted_items = []
-
-    return {
-        "meta": _build_meta(is_mock=is_mock, source="SampleData"),
-        "rankings": sorted_items,
-    }
+    ranked_items.sort(key=lambda e: (e["suitability_score"] is None, -(e["suitability_score"] or 0)))
+    for idx, entry in enumerate(ranked_items, start=1):
+        entry["rank"] = idx
+    return {"meta": _build_meta(is_mock=is_mock), "rankings": ranked_items}
 
 
-def analyze_environment(records: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    """Bölgesel risk, sağlıklı referans kıyasları ve güneş potansiyeli özetini döndürür."""
-    risk_df, is_mock = calculate_eco_risk_dataframe(records)
-    solar_result = evaluate_solar_potential(records)
+def analyze_environment(records: list[dict[str, Any]] | None = None, use_mock: bool = False,
+                        source: str | None = None) -> dict[str, Any]:
+    """Bölgesel risk, sağlıklı referans kıyasları ve güneş potansiyeli özetini döndürür.
+
+    records yoksa ve use_mock=False ise örnek veri kullanılmaz: status = insufficient_data.
+    """
+    risk_df, is_mock = calculate_eco_risk_dataframe(records, use_mock)
+    solar_result = evaluate_solar_potential(records, use_mock=use_mock)
 
     zones = risk_df.to_dict(orient="records") if not risk_df.empty else []
-    avg_risk = round(float(risk_df["eco_risk_score"].mean()), 2) if not risk_df.empty else 0.0
+    scores = [z["eco_risk_score"] for z in zones if z.get("eco_risk_score") is not None]
+    avg_risk = round(float(np.mean(scores)), 2) if scores else None
 
     return {
-        "meta": _build_meta(is_mock=is_mock, source="SampleData"),
+        "meta": _build_meta(is_mock=is_mock, source=source),
+        "status": "ok" if zones else "insufficient_data",
         "healthy_benchmarks": HEALTHY_BENCHMARKS,
         "summary": {
             "zone_count": len(zones),
@@ -338,7 +351,7 @@ def analyze_environment(records: list[dict[str, Any]] | None = None) -> dict[str
 
 
 if __name__ == "__main__":
-    output = analyze_environment()
+    output = analyze_environment(use_mock=True)
     print("is_mock:", output["meta"]["is_mock"])
     print("Zones:", output["zones"])
     print("Top Solar:", output["solar_rankings"][:1])

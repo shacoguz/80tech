@@ -16,7 +16,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from config import settings
-from routes import air_quality, buildings, environment, health, landuse, location, profile, shadow, solar
+from routes import ai, air_quality, buildings, environment, health, landuse, location, profile, shadow, solar
 from schemas import ErrorBody, ErrorResponse, Meta
 from services.http_client import UpstreamError, create_http_client
 
@@ -31,10 +31,10 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="EcoTwin AI Backend",
+    title="CityCo AI Backend",
     version=settings.app_version,
     description=(
-        "Environmental data API for EcoTwin AI. Every response carries a `meta` block "
+        "Environmental data API for CityCo AI. Every response carries a `meta` block "
         "(sozlesmeson.md section 5.1). Weather data: Open-Meteo (CC BY 4.0), model output. "
         "Air quality: Open-Meteo Air Quality (CAMS European ensemble, model) and OpenAQ v3 stations. "
         "Location: OpenStreetMap Nominatim (© OpenStreetMap contributors, ODbL) and "
@@ -89,3 +89,4 @@ app.include_router(buildings.router)
 app.include_router(shadow.router)
 app.include_router(landuse.router)
 app.include_router(profile.router)
+app.include_router(ai.router)

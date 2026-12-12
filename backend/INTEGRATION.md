@@ -5,6 +5,9 @@ entegrasyonu için kısa rehber. Ayrıntılar: `README.md`, takım sözleşmesi:
 
 ## 1. Kurulum (Windows, PowerShell, `backend/` klasöründe)
 
+`requirements.txt` AI modülünün ihtiyaçlarını da (pandas, python-dotenv) içerir. LLM istemcileri isteğe bağlıdır:
+`.venv\Scripts\python.exe -m pip install google-genai openai` (anahtar yoksa gerek yok).
+
 ```powershell
 py -3 -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements-dev.txt
@@ -55,6 +58,9 @@ Türkiye'nin başka yerleri her zaman canlı Overpass ile sorgulanır (sonra ön
 | `GET /api/shadow` | `radius_m (50-500), date, datetime, analysis_height_m` | Bina gölgesi simülasyonu |
 | `GET /api/land-use` | `radius_m (100-500), include_geometry` | Yeşil alan ve yapılaşma yoğunluğu |
 | **`GET /api/location-profile`** | `latitude, longitude, radius_m (100-500, vars. 300), include_geometry (false), include_forecast (true), date, analysis_height_m` | **Hepsi tek yanıtta** |
+| `GET /api/recommendations` | `latitude, longitude, mode (konut/tarim/belediye), max_items (1-10)` | AI: EcoRisk, puanlar, öneriler |
+| `POST /api/assistant/chat` | JSON: `latitude, longitude, mode, message, history[]` | AI sohbet asistanı |
+| `POST /api/simulate` | JSON: `latitude, longitude, mode, changes{}` | EcoRisk öncesi/sonrası senaryo |
 
 Tüm koordinatlar WGS84 (`latitude`, `longitude`). Türkiye genelinde çalışır; Karabük'e özel sabit yoktur.
 
@@ -172,3 +178,106 @@ Güvenilirlik için: `details.blocks.*.status`, `urban_density.height_distributi
 - Overpass meşgul olabilir; o durumda bina/gölge/yeşil alan blokları `unavailable` gelir, diğer bloklar çalışır.
 - Birleşik profilde hava ve güneş servisleri kendi Open-Meteo isteklerini yapar (aynı istekte birkaç Open-Meteo çağrısı olabilir).
 - Süre sınırları: hava/güneş/adres blokları 30 sn, Overpass'a bağlı bloklar 70 sn.
+
+## 10. AI endpointleri (backend + `ai/` entegrasyonu)
+
+Üç endpoint de seçilen koordinatın `/api/location-profile` verisini **Python fonksiyonu olarak** alır
+(`services/ai_adapter.py`, 10 dk bellek önbelleği; sohbetin her mesajında dış API'ye gidilmez) ve `ai/`
+klasöründeki mevcut algoritmaları çalıştırır. `ai/` modülleri çalışma klasöründen bağımsız yüklenir.
+
+**LLM:** `GEMINI_API_KEY` (model `GEMINI_MODEL`, vars. `gemini-3.5-flash-lite`) veya `OPENAI_API_KEY`
+(`OPENAI_MODEL`, vars. `gpt-4o-mini`) `.env` içinde tanımlıysa kullanılır. Anahtar yoksa AI, **gerçek veriye
+dayalı kural tabanlı** modda çalışır. Yanıtlarda:
+- `generation_method`: `llm` | `rule_based` (öneriyi kim üretti)
+- `meta.is_mock`: yalnızca örnek/yedek **veri** kullanıldıysa `true` (kural tabanlı mod mock değildir)
+
+### `GET /api/recommendations?latitude=41.2049&longitude=32.6277&mode=konut`
+
+| Alan | Açıklama |
+|---|---|
+| `mode`, `mode_focus` | konut: güneş/gölge, hava kalitesi, nem/rüzgâr, yeşil alan, yapılaşma · tarim: güneş enerjisi, sıcaklık, yağış, nem, rüzgâr (toprak yok) · belediye: yapılaşma, yeşil alan, hava kalitesi, güneş, bina yükseklikleri, gölge |
+| `eco_risk` | `eco_risk_score` (0-100 veya **null**), `risk_level`, `data_coverage` (0-1), `missing_components`, `components` |
+| `health_checks` | Her metrik için `healthy / elevated / critical / unknown` (eksik veri = `unknown`, sağlıklı sayılmaz) |
+| `solar_potential` | Uzun dönem yıllık ışınım (PVGIS) tabanlı uygunluk; çatı alanı bilinmiyorsa kurulum kapasitesi `null` (panel zorunlu değil) |
+| `air_quality_trend.experimental_trend` | Son ~24 saatlik CAMS model geçmişinden kısa vadeli **deneysel** PM2.5 trendi; veri < 12 nokta ise `insufficient_data` |
+| `air_quality_trend.cams_model_forecast` | CAMS model tahmini (gelecek; geçmiş olarak kullanılmaz) |
+| `recommendations` | `topic_scores[]` (`score_0_100` null olabilir, `scoring_basis`, `data_kind`), `architectural_guidance` (tarımda null), `recommendations[]` (`id, topic, title, action, priority, based_on{gerçek değerler}`) |
+| `ai_input` | AI'ya verilen düz kayıt (alan adları ve birimler aşağıda) |
+| `data_reliability` | Blok durumları, eksik alanlar, veri türü notları |
+
+`ai_input` alanları: `temperature_c` (°C), `humidity_pct` (%), `wind_speed_ms` (m/s), `wind_direction_deg`,
+`aqi`, `pm25`/`pm10`/`no2`/`so2`/`o3`/`dust_density` (µg/m³), **`co` (mg/m³; backend µg/m³ değeri /1000)**,
+`solar_radiation_wm2` (W/m², gece 0 gerçek sıfır), `sunshine_duration_hours` (bulutluluğa bağlı),
+`annual_solar_irradiance` (kWh/m²/yıl, PVGIS), `daily_ghi_kwh_m2`, `sun_azimuth_deg`, `sun_elevation_deg`,
+`altitude_m`, `building_height_m` / `floor_count` (yalnızca nokta bir binanın içindeyse; `building_height_is_estimated`),
+`building_count`, `building_density` (bina/ha), `built_up_ratio_pct` (%), `average_building_height_m`,
+`green_area_ratio_pct` (%), `nearest_park_m`, `sun_access_hours` / `building_shade_hours` / `shade_ratio` (geometrik simülasyon),
+tahmin alanları `*_forecast_*` (gelecek: `precipitation_forecast_7d_mm`, `temperature_min_forecast_c`, `wind_gust_max_forecast_ms`).
+
+### `POST /api/assistant/chat`
+
+```json
+{"latitude": 41.2049, "longitude": 32.6277, "mode": "konut",
+ "message": "Balkonuma ne ekleyebilirim?",
+ "history": [{"role": "assistant", "content": "..."}]}
+```
+Boş `message` → açılış özeti. Yanıt: `reply`, `generation_method`, `provider`, `suggested_intents`, `context_used`, `data_reliability`.
+
+### `POST /api/simulate`
+
+```json
+{"latitude": 41.2049, "longitude": 32.6277, "mode": "belediye",
+ "changes": {"pm25": {"delta": -20}, "green_area_ratio_pct": {"value": 25}}}
+```
+Değişkenler (her biri için `delta` **veya** `value`): `aqi` (0-500), `pm25`, `no2`, `pm10` (0-1000 µg/m³),
+`temperature_c` (-50..60), `wind_speed_ms` (0-60), `green_area_ratio_pct` (0-100). EcoRisk'i yalnızca
+`aqi, pm25, no2, temperature_c, wind_speed_ms` etkiler; `pm10` ve yeşil alan yalnızca sağlık kıyasını değiştirir
+(doğrulanmamış katsayıyla AQI/sıcaklık etkisi uydurulmaz). Yanıt: `baseline`, `simulated`, `changes[]`,
+`eco_risk_score_change`, `assumptions`, `limitations`, `meta.is_simulated = true`. Backend verisi ve önbellek değişmez.
+
+PowerShell örneği:
+```powershell
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/api/simulate -ContentType 'application/json' -Body '{"latitude":41.2049,"longitude":32.6277,"changes":{"pm25":{"delta":-20}}}'
+```
+
+### 10.1 Etiketlerin anlamı ve puanlar (CityCo AI)
+
+- **`meta.is_simulated`**: `/api/location-profile` içinde `true`'dur çünkü profil, geometrik gölge simülasyonunu içerir
+  (sözleşme değişmedi). `/api/recommendations` ve `/api/assistant/chat` çıktısında `false`: çıktı bir senaryo değildir,
+  yalnızca girdiler arasında gölge simülasyonu vardır (`details.uses_simulated_inputs`). `/api/simulate` her zaman `true`.
+- **EcoRisk ve konu puanları** (`score_type: "heuristic"`) proje kapsamında geliştirilmiş **sezgisel** değerlendirme
+  algoritmalarıdır; doğrulanmış sağlık veya risk modeli değildir. EcoRisk adı değişmedi.
+- **AQI ölçeği**: Avrupa AQI (0-20 iyi, 20-40 makul, 40-60 orta, 60-80 kötü, 80-100 çok kötü, >100 aşırı kötü).
+  EcoRisk'te AQI 100 = 100 risk. `health_checks` anlık saatlik CAMS model değerini, farklı ortalama süreli WHO 2021
+  kılavuz değerleriyle (PM2.5/PM10/NO2/SO2/CO 24 saat, O3 8 saat) karşılaştırır: `indicative_only: true`, kesin sağlık
+  sınıflandırması değildir.
+- **Kapsam dışı**: toprak, NDVI, trafik, sanayi analiz edilmez; `health_checks` içinde bu alanlar döndürülmez.
+- **Yeşil alan**: OSM'de kaydı olmayan yeşil alanlar puanı olduğundan düşük gösterebilir.
+
+### 10.2 Deneysel PM2.5 trendi ve CAMS
+
+`air_quality_trend.experimental_trend`: `horizon_steps` (adım), `step_hours`, **`horizon_hours`** (gerçek süre, ör. 6) ve
+`horizon_days` (gerçek süre gün olarak, ör. 0.25). `comparison_with_cams` deneysel trendi CAMS tahminiyle karşılaştırır;
+çelişki varsa `conflicts: true` ve **CAMS esas alınır** (`preferred_source`). Deneysel trend kesin sonuç değildir.
+
+### 10.3 Tarım modu
+
+`recommendations.agri_assessment`: `frost_risk`, `precipitation`, `humidity`, `wind`, `solar_energy` (her biri
+`level`, `values`, `basis`). Rüzgâr değerlendirmesi kentsel bina yoğunluğunu kullanmaz. Bitki türü ve toprak bilgisi
+olmadığından ürün uygunluğu ve sulama miktarı hesaplanmaz.
+
+### 10.4 Sohbet
+
+Asistan önce soruyu cevaplar (ör. "Bu konumda ev almak mantıklı mı?"), ardından konum verilerinden avantaj,
+dezavantaj ve sınırlamaları (fiyat, ulaşım, deprem/yapı güvenliği değerlendirilmez) yazar. Cephe/kat önerileri yalnızca
+inşaat sorulursa ve ön değerlendirme olarak verilir. Koordinat, mod ve `history` (son 8 mesaj) kullanılır.
+
+### 10.5 Gemini / OpenAI bağlantısı
+
+1. Kütüphane (biri yeterli), `backend/` klasöründe:
+   `.venv\Scripts\python.exe -m pip install google-genai` veya `.venv\Scripts\python.exe -m pip install openai`
+2. `backend/.env` dosyasına (git'e girmez) yalnızca birini yazın:
+   `GEMINI_API_KEY=...` (isteğe bağlı `GEMINI_MODEL=gemini-3.5-flash-lite`) veya
+   `OPENAI_API_KEY=...` (isteğe bağlı `OPENAI_MODEL=gpt-4o-mini`). İkisi de varsa Gemini kullanılır.
+3. Sunucuyu yeniden başlatıp `GET /api/recommendations?...` çağırın: `generation_method` `llm`, `provider`
+   `gemini`/`openai` olmalı. Anahtar geçersizse veya kütüphane yoksa sistem `rule_based` moda düşer.

@@ -4,3 +4,8 @@ uvicorn>=0.30
 httpx>=0.27
 shapely>=2.0
 pyproj>=3.6
+# AI modülü (ai/) - /api/recommendations, /api/assistant/chat, /api/simulate
+pandas>=2.2
+python-dotenv>=1.0.1
+# İsteğe bağlı LLM istemcileri (anahtar yoksa kural tabanlı mod çalışır):
+#   pip install google-genai openai

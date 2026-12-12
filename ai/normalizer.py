@@ -7,45 +7,52 @@ from typing import Any
 # Gerçek dünyadaki sağlıklı / hedef referans değerler (kıyas ve skorlama için)
 HEALTHY_BENCHMARKS: dict[str, dict[str, Any]] = {
     "aqi": {
-        "ideal_max": 50.0,
-        "good_max": 100.0,
-        "unit": "index",
-        "note": "İyi/sağlıklı hava kalitesi bandı genelde 0-50, kabul edilebilir eşik 100 altı.",
+        "ideal_max": 40.0,
+        "good_max": 60.0,
+        "unit": "European AQI",
+        "averaging": "saatlik model değeri",
+        "note": "Avrupa AQI: 0-20 iyi, 20-40 makul, 40-60 orta, 60-80 kötü, 80-100 çok kötü, >100 aşırı kötü.",
     },
     "pm25": {
         "ideal_max": 15.0,
         "good_max": 25.0,
         "unit": "ug/m3",
+        "averaging": "24 saat (WHO 2021 kılavuzu 15 ug/m3)",
         "note": "Uzun/kısa vadeli sağlıklı maruziyet için düşük PM2.5 hedefi (0-15 ug/m3 ideal).",
     },
     "pm10": {
         "ideal_max": 45.0,
         "good_max": 50.0,
         "unit": "ug/m3",
+        "averaging": "24 saat (WHO 2021 kılavuzu 45 ug/m3)",
         "note": "PM10 için sağlıklı günlük/referans hedef eşiği (0-45 ug/m3).",
     },
     "no2": {
         "ideal_max": 25.0,
         "good_max": 40.0,
         "unit": "ug/m3",
+        "averaging": "24 saat (WHO 2021 kılavuzu 25 ug/m3)",
         "note": "Trafik/yanma kaynaklı NO2 için sağlıklı referans eşiği (0-25 ug/m3 ideal).",
     },
     "so2": {
         "ideal_max": 40.0,
         "good_max": 125.0,
         "unit": "ug/m3",
+        "averaging": "24 saat (WHO 2021 kılavuzu 40 ug/m3)",
         "note": "Sanayi/kükürt kaynaklı SO2 için sağlıklı referans eşiği (0-40 ug/m3 ideal).",
     },
     "o3": {
         "ideal_max": 100.0,
         "good_max": 120.0,
         "unit": "ug/m3",
+        "averaging": "8 saat (WHO 2021 kılavuzu 100 ug/m3)",
         "note": "Yüzey ozonu (O3) için güvenli referans eşiği (0-100 ug/m3).",
     },
     "co": {
         "ideal_max": 4.0,
         "good_max": 10.0,
         "unit": "mg/m3",
+        "averaging": "24 saat (WHO 2021 kılavuzu 4 mg/m3)",
         "note": "Karbonmonoksit (CO) için güvenli ortam referans eşiği (0-4 mg/m3 ideal).",
     },
     "dust_density": {
@@ -295,12 +302,18 @@ def evaluate_metric_health(metric_key: str, value: Any) -> dict[str, Any]:
         status = "elevated"
         delta_note = f"İdeal minimum ({ideal_min}) altında (-{diff})."
 
-    return {
+    result = {
         "value": round(num, 3),
         "status": status,
         "delta_note": delta_note,
         "benchmark": bench,
     }
+    if bench.get("averaging"):
+        result["indicative_only"] = True
+        result["comparison_note"] = (
+            "Anlık değer, ortalama süresi farklı bir referansla kıyaslandı; gösterge niteliğindedir, "
+            "kesin sağlık sınıflandırması değildir.")
+    return result
 
 
 def normalize_record(raw_record: dict[str, Any] | None, index: int = 0) -> dict[str, Any]:
@@ -313,22 +326,23 @@ def normalize_record(raw_record: dict[str, Any] | None, index: int = 0) -> dict[
 
     loc_id = extracted["location_id"] or f"zone-{index + 1}"
     loc_name = extracted["location_name"] or f"Bölge {index + 1}"
-    lat = _to_float(extracted["latitude"]) if extracted["latitude"] is not None else 41.0082
-    lon = _to_float(extracted["longitude"]) if extracted["longitude"] is not None else 28.9784
+    # Eksik değerler None kalır: örnek koordinat veya sabit çevresel değer KULLANILMAZ.
+    lat = _to_float(extracted["latitude"])
+    lon = _to_float(extracted["longitude"])
 
-    aqi_val = _to_float(extracted["aqi"]) if extracted["aqi"] is not None else 55.0
-    pm25_val = _to_float(extracted["pm25"]) if extracted["pm25"] is not None else 14.0
-    pm10_val = _to_float(extracted["pm10"]) if extracted["pm10"] is not None else 35.0
-    no2_val = _to_float(extracted["no2"]) if extracted["no2"] is not None else 24.0
-    so2_val = _to_float(extracted["so2"]) if extracted["so2"] is not None else 18.0
-    o3_val = _to_float(extracted["o3"]) if extracted["o3"] is not None else 65.0
-    co_val = _to_float(extracted["co"]) if extracted["co"] is not None else 1.2
-    temp_val = _to_float(extracted["temperature_c"]) if extracted["temperature_c"] is not None else 22.0
-    hum_val = _to_float(extracted["humidity_pct"]) if extracted["humidity_pct"] is not None else 55.0
-    wind_val = _to_float(extracted["wind_speed_ms"]) if extracted["wind_speed_ms"] is not None else 2.8
-    wind_dir_val = _to_float(extracted["wind_direction_deg"]) if extracted["wind_direction_deg"] is not None else 45.0
-    solar_rad_val = _to_float(extracted["solar_radiation_wm2"]) if extracted["solar_radiation_wm2"] is not None else 550.0
-    rooftop_val = _to_float(extracted["suitable_rooftop_m2"]) if extracted["suitable_rooftop_m2"] is not None else 2000.0
+    aqi_val = _to_float(extracted["aqi"])
+    pm25_val = _to_float(extracted["pm25"])
+    pm10_val = _to_float(extracted["pm10"])
+    no2_val = _to_float(extracted["no2"])
+    so2_val = _to_float(extracted["so2"])
+    o3_val = _to_float(extracted["o3"])
+    co_val = _to_float(extracted["co"])  # mg/m3 (backend µg/m3 değeri adaptörde bir kez dönüştürülür)
+    temp_val = _to_float(extracted["temperature_c"])
+    hum_val = _to_float(extracted["humidity_pct"])
+    wind_val = _to_float(extracted["wind_speed_ms"])
+    wind_dir_val = _to_float(extracted["wind_direction_deg"])
+    solar_rad_val = _to_float(extracted["solar_radiation_wm2"])  # gece 0.0 gerçek sıfırdır
+    rooftop_val = _to_float(extracted["suitable_rooftop_m2"])  # bilinmiyorsa None (varsayılan alan yok)
 
     health_checks = {
         key: evaluate_metric_health(key, extracted.get(key))
