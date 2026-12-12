@@ -50,6 +50,8 @@ class Settings:
     nominatim_min_interval_s: float = 1.1  # policy: absolute max 1 request/second per application
     nominatim_max_wait_s: float = 8.0
     open_meteo_elevation_url: str = "https://api.open-meteo.com/v1/elevation"
+    pvgis_base_url: str = "https://re.jrc.ec.europa.eu/api/v5_3"
+    pvgis_timeout_s: float = 20.0
 
 
 def _parse_bool(raw: str | None, default: bool) -> bool:
@@ -77,6 +79,8 @@ def load_settings() -> Settings:
         or "EcoTwinAI-Backend/0.1 (environmental decision-support hackathon prototype)",
         nominatim_email=(os.getenv("NOMINATIM_EMAIL") or "").strip() or None,
         nominatim_min_interval_s=max(1.0, _parse_float(os.getenv("NOMINATIM_MIN_INTERVAL_S"), 1.1)),
+        pvgis_base_url=os.getenv("PVGIS_BASE_URL", "https://re.jrc.ec.europa.eu/api/v5_3"),
+        pvgis_timeout_s=_parse_float(os.getenv("PVGIS_TIMEOUT_S"), 20.0),
         open_meteo_elevation_url=os.getenv(
             "OPEN_METEO_ELEVATION_URL", "https://api.open-meteo.com/v1/elevation"
         ),

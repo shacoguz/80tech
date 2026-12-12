@@ -21,12 +21,14 @@ class UpstreamError(Exception):
         status_code: int = 502,
         details: Any = None,
         code: str | None = None,
+        upstream_status: int | None = None,
     ):
         super().__init__(message)
         self.source = source
         self.message = message
         self.status_code = status_code
         self.details = details
+        self.upstream_status = upstream_status
         if code is None:
             code = "upstream_timeout" if status_code == 504 else "upstream_error"
         self.code = code
@@ -52,10 +54,12 @@ async def get_json(
     url: str,
     params: dict[str, Any],
     headers: dict[str, str] | None = None,
+    timeout_s: float | None = None,
 ) -> dict[str, Any]:
     """GET a JSON document, translating transport/HTTP problems into UpstreamError."""
     try:
-        response = await client.get(url, params=params, headers=headers)
+        extra = {"timeout": timeout_s} if timeout_s else {}
+        response = await client.get(url, params=params, headers=headers, **extra)
     except httpx.TimeoutException as exc:
         raise UpstreamError(source, f"{source} request timed out", status_code=504) from exc
     except httpx.HTTPError as exc:
@@ -82,11 +86,12 @@ async def get_json(
             code="upstream_unauthorized",
         )
     if response.status_code >= 400:
-        reason = payload.get("reason") if isinstance(payload, dict) else None
+        reason = (payload.get("reason") or payload.get("message")) if isinstance(payload, dict) else None
         raise UpstreamError(
             source,
             f"{source} returned HTTP {response.status_code}",
             details=reason or response.text[:300],
+            upstream_status=response.status_code,
         )
     if not isinstance(payload, dict):
         raise UpstreamError(source, f"{source} returned a non-JSON response")

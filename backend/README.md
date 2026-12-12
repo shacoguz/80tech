@@ -28,6 +28,12 @@ py -3 -m venv .venv            # veya: python3.15 -m venv .venv
 | GET | `/api/air-quality?latitude=..&longitude=..` | CAMS model hava kalitesi (EAQI, PM2.5, PM10, NO2, CO, SO2, O3, toz) + OpenAQ istasyonları |
 | | `&past_hours=0..72&forecast_hours=0..96` | `details.history` / `details.forecast` saatlik seriler |
 | | `&include_stations=true&station_radius_km=1..25` | OpenAQ istasyon araması (`OPENAQ_API_KEY` gerekir) |
+| GET | `/api/solar?latitude=..&longitude=..` | **Güneşlenme analizi** (`solar_radiation`): anlık GHI/direkt/difüz/DNI, güneş konumu, gün doğumu/batımı, bugünkü yatay enerji (kWh/m²), güneşlenme vs gün uzunluğu, saatlik profil, günlük seri, 2005–2023 aylık/yıllık iklim, tipik gün profili |
+| | `&days=1..16&profile_month=1..12` | Günlük seri uzunluğu; tipik gün profilinin ayı (varsayılan: içinde bulunulan ay) |
+| | `&peak_power_kwp=5` | **İsteğe bağlı** PV tahmini (PVGIS PVcalc) → `pv_system` + `solar.estimated_capacity_kwp`, `annual_generation_mwh`, `annual_co2_offset_tons` |
+| | `&tilt_deg=0..90&azimuth_deg=-180..180` | Yalnız PV: panel eğimi / yönü (0 = güney, -90 = doğu, 90 = batı); verilmezse PVGIS optimum |
+| | `&system_loss_pct=14&mounting=free\|building&technology=crystSi\|CIS\|CdTe` | Yalnız PV: sistem kaybı, montaj, teknoloji |
+| | `&emission_factor_t_per_mwh=..` | Yalnız PV: şebeke emisyon faktörü (varsayılan ETKB 2021 birleşik marj, güneş/rüzgâr: 0,6345 tCO2/MWh) |
 | GET | `/api/location?latitude=..&longitude=..` | İl, ilçe, mahalle, yol, bina adı (varsa) — Nominatim; rakım — Copernicus DEM GLO-90 |
 
 `/api/environment` içindeki `aqi`, `pm25`, `pm10`, `no2` alanları da CAMS modelinden dolar;
@@ -70,4 +76,19 @@ $env:ECOTWIN_CORS_ORIGINS = "http://localhost:5173"
 - Rakım: Copernicus DEM GLO-90 (90 m, yüzey modeli, EGM2008 geoit). Bina yüksekliği değildir; tek değerden eğim/bakı
   hesaplanmaz. 30 gün önbelleklenir. `/api/environment` içindeki `model_grid.elevation_m` hava modeli içindir.
 - `/api/environment` ve `/api/air-quality` Nominatim çağırmaz.
+- `/api/solar` (güneşlenme analizi, her koordinat için: çatı, tarla, park, boş arazi):
+  - Tüm ışınım değerleri **yatay düzlem** içindir; eğik düzlem değerleri yalnızca `pv_system` içinde yer alır.
+  - W/m² = anlık güç (ışınım şiddeti); kWh/m² = bir süre boyunca alınan enerji. Open-Meteo MJ/m² ÷ 3,6 → kWh/m².
+  - `now`: Open-Meteo hava modeli, anlık değerler. `hourly_today`: önceki saatin ortalaması. `today`/`daily`: yerel gün
+    toplamı (geçmiş saatler + günün kalanı için tahmin).
+  - `sunshine_duration_h` = doğrudan güneş alan süre (model, bulut etkili); `daylight_duration_h` = astronomik gün uzunluğu.
+  - `sun`: güneş yüksekliği/azimutu NOAA denklemleriyle hesaplanır (astronomi; bulut, arazi, bina dikkate alınmaz).
+  - `long_term` (PVGIS MRcalc) ve `typical_day` (PVGIS DRcalc, UTC saat) PVGIS-SARAH3 uydu tabanlı 2005–2023 ortalamasıdır
+    (~0,05° ≈ 5 km); bugünün değeri değildir. 30 gün önbelleklenir; Open-Meteo güneş verisi 10 dk.
+  - Arazi ufku gölgesi PVGIS'te dahildir; yakın bina/ağaç gölgesi hiçbir değerde dahil değildir.
+  - Kaynaklar bağımsız çalışır: biri başarısız olursa diğerleri döner (`details.sources.*.status`); denizde PVGIS
+    `location_not_supported` olur, hava modeli verisi yine döner. Hepsi başarısızsa 502.
+  - PV tahmini yalnızca `peak_power_kwp` verildiğinde yapılır. Kapasite çatı alanından tahmin edilmez
+    (`suitable_rooftop_m2` = null). CO2 = üretim × emisyon faktörü (tahmini, CO2 — CO değil).
+  - PVGIS tarayıcıdan doğrudan çağrılamaz; frontend backend'i kullanmalıdır.
 - Open-Meteo verisi CC BY 4.0 lisanslıdır; ücretsiz katman ticari olmayan kullanım içindir (10.000 çağrı/gün).

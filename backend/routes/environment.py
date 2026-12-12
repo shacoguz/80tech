@@ -29,8 +29,9 @@ from services.http_client import UpstreamError, get_http_client
 router = APIRouter(prefix="/api", tags=["environment"])
 
 # Contract fields that no data source provides yet. They stay null (never invented).
-NOT_IMPLEMENTED_FIELDS = (
-    "solar.suitable_rooftop_m2",
+NOT_IMPLEMENTED_FIELDS = ("solar.suitable_rooftop_m2",)
+# Need a user-chosen system size -> provided by GET /api/solar?peak_power_kwp=...
+REQUIRES_INPUT_FIELDS = (
     "solar.estimated_capacity_kwp",
     "solar.annual_generation_mwh",
     "solar.annual_co2_offset_tons",
@@ -133,6 +134,7 @@ async def get_environment(
     air_status = "disabled" if not settings.open_meteo_aq_enabled else ("ok" if air else "unavailable")
 
     field_status: dict[str, str] = {name: "not_implemented" for name in NOT_IMPLEMENTED_FIELDS}
+    field_status.update({name: "requires_input" for name in REQUIRES_INPUT_FIELDS})
     field_sources: dict[str, str] = {}
     for contract_field, variable in CONTRACT_TO_OPEN_METEO.items():
         field_status[contract_field] = "ok" if current.get(variable) is not None else "unavailable"
@@ -154,7 +156,8 @@ async def get_environment(
         f"precipitation_mm is the sum and wind_gusts_ms the maximum over the preceding {window}.",
         "aqi, pm25, pm10, no2 come from the CAMS European air quality model (0.1° ≈ 11 km, hourly) "
         "via Open-Meteo; see details.air_quality. Station measurements: GET /api/air-quality.",
-        "Solar (PVGIS/rooftop) fields are not implemented yet and are null.",
+        "solar.* is null here: PV production needs a system size; use GET /api/solar "
+        "(PVGIS, optional peak_power_kwp). Rooftop area is not implemented yet.",
     ]
     if air_error is not None:
         notes.append(f"Air quality unavailable: {air_error.message}; weather data is unaffected.")

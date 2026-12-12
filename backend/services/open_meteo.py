@@ -174,3 +174,124 @@ async def fetch_weather(
             },
         }
     return result
+
+
+# ------------------------------------------------------------------ solar radiation
+
+SOLAR_CURRENT = (
+    "shortwave_radiation_instant",
+    "direct_radiation_instant",
+    "diffuse_radiation_instant",
+    "direct_normal_irradiance_instant",
+    "cloud_cover",
+    "is_day",
+)
+SOLAR_HOURLY = ("shortwave_radiation", "direct_radiation", "diffuse_radiation", "cloud_cover", "sunshine_duration")
+SOLAR_DAILY = (
+    "shortwave_radiation_sum",
+    "sunshine_duration",
+    "daylight_duration",
+    "sunrise",
+    "sunset",
+    "cloud_cover_mean",
+)
+MJ_PER_KWH = 3.6
+SOLAR_CACHE_TTL_S = 600
+
+
+def _mj_to_kwh(value: float | None) -> float | None:
+    return round(value / MJ_PER_KWH, 3) if value is not None else None
+
+
+def _s_to_h(value: float | None) -> float | None:
+    return round(value / 3600, 2) if value is not None else None
+
+
+async def _fetch_solar_raw(client: httpx.AsyncClient, base_url: str, latitude: float, longitude: float,
+                           days: int) -> dict[str, Any]:
+    params = {
+        "latitude": latitude,
+        "longitude": longitude,
+        "current": ",".join(SOLAR_CURRENT),
+        "hourly": ",".join(SOLAR_HOURLY),
+        "daily": ",".join(SOLAR_DAILY),
+        "timezone": "auto",
+        "timeformat": "iso8601",
+        "forecast_days": days,
+    }
+    payload = await get_json(client, SOURCE, base_url, params)
+    if payload.get("error"):
+        raise UpstreamError(SOURCE, "Open-Meteo reported an error", details=payload.get("reason"))
+    return payload
+
+
+async def fetch_solar(client: httpx.AsyncClient, base_url: str, latitude: float, longitude: float,
+                      *, days: int = 7) -> dict[str, Any]:
+    """Weather-model solar radiation: current (instantaneous), hourly profile of today, daily totals.
+
+    Units: W/m² for irradiance, MJ/m² daily sums converted to kWh/m² (÷ 3.6), seconds converted to hours.
+    """
+    from services.cache import cache  # local import keeps the weather path unchanged
+
+    key = ("om-solar", round(latitude, 4), round(longitude, 4), days)
+    payload, from_cache = await cache.get_or_fetch(
+        key, SOLAR_CACHE_TTL_S, lambda: _fetch_solar_raw(client, base_url, latitude, longitude, days)
+    )
+    offset = int(payload.get("utc_offset_seconds") or 0)
+
+    current = payload.get("current") if isinstance(payload.get("current"), dict) else {}
+    hourly = payload.get("hourly") or {}
+    daily = payload.get("daily") or {}
+
+    daily_dates = list(daily.get("time") or [])
+    nd = len(daily_dates)
+    today = daily_dates[0] if daily_dates else None
+
+    h_times = hourly.get("time") or []
+    idx_today = [i for i, t in enumerate(h_times) if today and isinstance(t, str) and t.startswith(today)]
+
+    def pick(name: str) -> list[float | None]:
+        values = hourly.get(name) if isinstance(hourly.get(name), list) else []
+        return [_number(values[i]) if i < len(values) else None for i in idx_today]
+
+    sunshine_s = pick("sunshine_duration")
+    daily_series = {
+        "date_local": daily_dates,
+        "ghi_total_kwh_m2": [_mj_to_kwh(v) for v in _series(daily, "shortwave_radiation_sum", nd)],
+        "sunshine_duration_h": [_s_to_h(v) for v in _series(daily, "sunshine_duration", nd)],
+        "daylight_duration_h": [_s_to_h(v) for v in _series(daily, "daylight_duration", nd)],
+        "cloud_cover_mean_pct": _series(daily, "cloud_cover_mean", nd),
+        "sunrise_local": [t if isinstance(t, str) else None for t in (daily.get("sunrise") or [None] * nd)][:nd],
+        "sunset_local": [t if isinstance(t, str) else None for t in (daily.get("sunset") or [None] * nd)][:nd],
+    }
+    is_day = current.get("is_day")
+    return {
+        "current": {
+            "time_utc": _local_to_utc_iso(current.get("time"), offset),
+            "averaging_interval_s": current.get("interval") if isinstance(current.get("interval"), int) else None,
+            "ghi_wm2": _number(current.get("shortwave_radiation_instant")),
+            "direct_horizontal_wm2": _number(current.get("direct_radiation_instant")),
+            "diffuse_horizontal_wm2": _number(current.get("diffuse_radiation_instant")),
+            "dni_wm2": _number(current.get("direct_normal_irradiance_instant")),
+            "cloud_cover_pct": _number(current.get("cloud_cover")),
+            "is_day": bool(is_day) if isinstance(is_day, (int, bool)) else None,
+        },
+        "hourly_today": {
+            "time_utc": [_local_to_utc_iso(h_times[i], offset) for i in idx_today],
+            "time_local": [h_times[i] for i in idx_today],
+            "ghi_wm2": pick("shortwave_radiation"),
+            "direct_horizontal_wm2": pick("direct_radiation"),
+            "diffuse_horizontal_wm2": pick("diffuse_radiation"),
+            "cloud_cover_pct": pick("cloud_cover"),
+            "sunshine_duration_min": [round(v / 60, 1) if v is not None else None for v in sunshine_s],
+        },
+        "daily": daily_series,
+        "timezone": payload.get("timezone"),
+        "utc_offset_seconds": offset,
+        "grid": {
+            "latitude": _number(payload.get("latitude")),
+            "longitude": _number(payload.get("longitude")),
+            "elevation_m": _number(payload.get("elevation")),
+        },
+        "from_cache": from_cache,
+    }

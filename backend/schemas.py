@@ -52,7 +52,7 @@ class Solar(BaseModel):
     annual_co2_offset_tons: float | None = None
 
 
-FieldStatus = Literal["ok", "unavailable", "not_implemented", "disabled"]
+FieldStatus = Literal["ok", "unavailable", "not_implemented", "disabled", "requires_input"]
 
 
 class WeatherExtras(BaseModel):
@@ -319,6 +319,220 @@ class LocationResponse(BaseModel):
     address: AddressValues
     terrain: Terrain
     details: LocationDetails
+
+
+# ------------------------------------------------------------------------ /api/solar
+
+
+class PvLosses(BaseModel):
+    angle_of_incidence: float | None = Field(None, description="%, negative = loss")
+    spectral: float | None = Field(None, description="%, positive = gain")
+    temperature_and_low_irradiance: float | None = Field(None, description="%, negative = loss")
+    system: float | None = Field(None, description="%, user/system input (cables, inverter, soiling...)")
+    total: float | None = Field(None, description="%, total change vs. nominal, negative = loss")
+
+
+class PvSystem(BaseModel):
+    peak_power_kwp: float
+    peak_power_source: Literal["user_input", "reference_1_kwp"]
+    tilt_deg: float | None = None
+    tilt_optimal: bool = False
+    azimuth_deg: float | None = Field(None, description="0 = south, 90 = west, -90 = east (PVGIS convention)")
+    azimuth_optimal: bool = False
+    mounting: str
+    mounting_type: str | None = None
+    technology: str | None = None
+
+
+class PvPotential(BaseModel):
+    specific_yield_kwh_per_kwp: float | None = Field(None, description="kWh per kWp per year (size independent)")
+    annual_generation_kwh: float | None = Field(None, description="kWh/year for details of pv_system")
+    annual_in_plane_irradiation_kwh_m2: float | None = Field(None, description="kWh/m²/year on the module plane")
+    annual_generation_std_kwh: float | None = Field(None, description="Year-to-year standard deviation, kWh")
+    losses_pct: PvLosses
+    system: PvSystem
+
+
+class MonthlySeries(BaseModel):
+    month: list[int | None] = Field(..., description="1 = January ... 12 = December")
+    generation_kwh: list[float | None]
+    generation_kwh_per_day: list[float | None]
+    in_plane_irradiation_kwh_m2: list[float | None]
+    generation_std_kwh: list[float | None]
+
+
+SourceStatus = Literal[
+    "ok", "not_requested", "location_not_supported", "rate_limited", "timeout", "unauthorized", "error",
+]
+
+
+class PvgisInfo(BaseModel):
+    status: SourceStatus
+    source: str
+    tool: str
+    data_type: str
+    resolution: str | None = None
+    radiation_db: str | None = None
+    meteo_db: str | None = None
+    year_min: int | None = None
+    year_max: int | None = None
+    use_horizon: bool | None = None
+    horizon_db: str | None = None
+    pvgis_elevation_m: float | None = None
+    retrieved_at_utc: str | None = None
+    from_cache: bool = False
+    message: str | None = None
+
+
+class OpenMeteoSolarInfo(BaseModel):
+    status: SourceStatus
+    source: str
+    data_type: str = "weather_model"
+    model_grid: ModelGrid | None = None
+    timezone: str | None = None
+    from_cache: bool = False
+    message: str | None = None
+
+
+class AstronomyInfo(BaseModel):
+    status: Literal["ok"] = "ok"
+    source: str
+    data_type: str = "astronomical_calculation"
+    calculated_at_utc: str
+
+
+class SolarSources(BaseModel):
+    open_meteo: OpenMeteoSolarInfo
+    pvgis_climate: PvgisInfo
+    pvgis_typical_day: PvgisInfo
+    astronomy: AstronomyInfo
+    pvgis_pv: PvgisInfo
+
+
+class EmissionFactorInfo(BaseModel):
+    value_t_per_mwh: float
+    source: str
+    url: str | None = None
+    is_default: bool
+
+
+# solar_radiation block ---------------------------------------------------------
+
+
+class RadiationNow(BaseModel):
+    time_utc: str | None = None
+    ghi_wm2: float | None = Field(None, description="Global horizontal irradiance, instantaneous, W/m²")
+    direct_horizontal_wm2: float | None = Field(None, description="Direct (beam) on horizontal plane, W/m²")
+    diffuse_horizontal_wm2: float | None = Field(None, description="Diffuse on horizontal plane, W/m²")
+    dni_wm2: float | None = Field(None, description="Direct normal irradiance, W/m²")
+    cloud_cover_pct: float | None = None
+    is_day: bool | None = None
+
+
+class SunNow(BaseModel):
+    elevation_deg: float = Field(..., description="Apparent solar elevation (refraction corrected), °")
+    geometric_elevation_deg: float
+    azimuth_deg: float = Field(..., description="0 = north, 90 = east, 180 = south, 270 = west")
+    is_above_horizon: bool
+    calculated_at_utc: str
+    sunrise_local: str | None = None
+    sunset_local: str | None = None
+    daylight_duration_h: float | None = Field(None, description="Astronomical day length (sunrise-sunset), h")
+
+
+class SolarToday(BaseModel):
+    date_local: str | None = None
+    ghi_total_kwh_m2: float | None = Field(None, description="Horizontal solar energy for the whole local day")
+    sunshine_duration_h: float | None = Field(None, description="Hours with direct sun (DNI > 120 W/m²), weather model")
+    daylight_duration_h: float | None = Field(None, description="Astronomical day length, h")
+    sunshine_to_daylight_ratio: float | None = None
+    cloud_cover_mean_pct: float | None = None
+
+
+class HourlySolar(BaseModel):
+    time_utc: list[str | None]
+    time_local: list[str]
+    ghi_wm2: list[float | None]
+    direct_horizontal_wm2: list[float | None]
+    diffuse_horizontal_wm2: list[float | None]
+    cloud_cover_pct: list[float | None]
+    sunshine_duration_min: list[float | None]
+
+
+class DailySolar(BaseModel):
+    date_local: list[str]
+    ghi_total_kwh_m2: list[float | None]
+    sunshine_duration_h: list[float | None]
+    daylight_duration_h: list[float | None]
+    cloud_cover_mean_pct: list[float | None]
+    sunrise_local: list[str | None]
+    sunset_local: list[str | None]
+
+
+class LongTermMonthly(BaseModel):
+    month: list[int]
+    ghi_kwh_m2: list[float | None] = Field(..., description="Mean monthly horizontal irradiation, kWh/m²/month")
+    ghi_daily_mean_kwh_m2: list[float | None]
+    dni_kwh_m2: list[float | None] = Field(..., description="Mean monthly direct-normal irradiation, kWh/m²/month")
+    diffuse_fraction: list[float | None] = Field(..., description="Diffuse / global ratio (0-1)")
+
+
+class AnnualByYear(BaseModel):
+    year: list[int]
+    ghi_kwh_m2: list[float]
+
+
+class LongTermSolar(BaseModel):
+    period: str | None = None
+    annual_ghi_kwh_m2: float | None = None
+    daily_mean_ghi_kwh_m2: float | None = None
+    monthly: LongTermMonthly
+    annual_by_year: AnnualByYear
+
+
+class TypicalDay(BaseModel):
+    month: int
+    time_utc: list[str]
+    ghi_wm2: list[float | None]
+    direct_horizontal_wm2: list[float | None]
+    diffuse_horizontal_wm2: list[float | None]
+    clear_sky_ghi_wm2: list[float | None]
+
+
+class SolarRadiation(BaseModel):
+    now: RadiationNow | None = None
+    sun: SunNow
+    today: SolarToday | None = None
+    hourly_today: HourlySolar | None = None
+    daily: DailySolar | None = None
+    long_term: LongTermSolar | None = None
+    typical_day: TypicalDay | None = None
+
+
+class PvSystemResult(BaseModel):
+    """Optional PV production estimate (PVGIS PVcalc), only when peak_power_kwp is given."""
+
+    potential: PvPotential
+    monthly: MonthlySeries
+    emission_factor: EmissionFactorInfo
+
+
+class SolarDetails(BaseModel):
+    sources: SolarSources
+    field_status: dict[str, FieldStatus]
+    field_sources: dict[str, str]
+    units: dict[str, str]
+    notes: list[str]
+    attribution: list[str]
+
+
+class SolarResponse(BaseModel):
+    meta: Meta
+    location: Location
+    solar: Solar
+    solar_radiation: SolarRadiation
+    pv_system: PvSystemResult | None = None
+    details: SolarDetails
 
 
 class HealthResponse(BaseModel):

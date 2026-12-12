@@ -108,7 +108,8 @@ def test_environment_success_maps_contract_fields():
     assert details["averaging_interval_s"] == 900
     assert details["weather"] == {"wind_gusts_ms": 2.0, "precipitation_mm": 0.03, "cloud_cover_pct": 100}
     assert details["field_status"]["environment.aqi"] == "ok"
-    assert details["field_status"]["solar.annual_generation_mwh"] == "not_implemented"
+    assert details["field_status"]["solar.annual_generation_mwh"] == "requires_input"
+    assert details["field_status"]["solar.suitable_rooftop_m2"] == "not_implemented"
     assert details["field_status"]["environment.temperature_c"] == "ok"
     assert details["forecast"] is None
 
