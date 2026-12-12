@@ -9,15 +9,19 @@ import {
 } from '../buildings/BuildingLayer';
 import { registerBuildingTextures } from '../buildings/BuildingTextures';
 import {
-  calculateWindBearingDeg,
-  ENVIRONMENT_LAYER_OPTIONS,
   FALLBACK_ENVIRONMENT_GEOJSON,
   FALLBACK_WIND_CORRIDORS_GEOJSON,
-  getEnvironmentFillColorExpression,
   registerEnvironmentLayers,
+  setAirPollutionVisibility,
+  setSolarRaysVisibility,
+  setWindFlowVisibility,
 } from '../environment/EnvironmentLayer';
 import {
-  createFootprintPolygon,
+  FALLBACK_POLLUTION_POINTS_GEOJSON,
+  FALLBACK_SOLAR_RAYS_GEOJSON,
+  normalizeExternalEnvironmentData,
+} from '../environment/ExternalDataAdapter';
+import {
   FALLBACK_INTERVENTIONS_GEOJSON,
   FALLBACK_SIMULATED_ENVIRONMENT_GEOJSON,
   INTERVENTION_FILTER_OPTIONS,
@@ -35,7 +39,15 @@ const OSM_BUILDING_INTERACTIVE_LAYERS = [
   'osm-bldg-roof-slate',
 ];
 
-// Ultra detaylı prosedürel cephe + kiremit/arduvaz çatı + gölgeli 3D şehir stili
+const WIND_DASH_SEQUENCE = [
+  [0, 2, 3, 1],
+  [0.5, 2, 3, 0.5],
+  [1, 2, 3, 0],
+  [0, 0.5, 2, 3.5],
+  [0, 1, 2, 3],
+  [0, 1.5, 2, 2.5],
+];
+
 const GLOBE_SATELLITE_3D_STYLE = {
   version: 8,
   name: 'EcoTwin Ultra-Detailed 3D City',
@@ -129,8 +141,6 @@ const GLOBE_SATELLITE_3D_STYLE = {
         'line-width': ['interpolate', ['linear'], ['zoom'], 12, 0.8, 18, 7.5],
       },
     },
-
-    // KATMAN A: Bina Zemin Gölgeleri (Ambient Occlusion - Binaların yere oturmasını sağlar)
     {
       id: 'osm-bldg-ground-shadow',
       type: 'fill',
@@ -144,8 +154,6 @@ const GLOBE_SATELLITE_3D_STYLE = {
         'fill-translate': [4, 4],
       },
     },
-
-    // KATMAN B: Taş Subasman / Zemin Kaidesi (0 - 1.5m)
     {
       id: 'osm-bldg-plinth',
       type: 'fill-extrusion',
@@ -164,8 +172,6 @@ const GLOBE_SATELLITE_3D_STYLE = {
         'fill-extrusion-opacity': 0.96,
       },
     },
-
-    // KATMAN C: Çok Katlı Binalar İçin Zemin Kat Ticari Vitrin / Kolon Bandı (1.5m - 4.2m)
     {
       id: 'osm-bldg-storefront',
       type: 'fill-extrusion',
@@ -193,8 +199,6 @@ const GLOBE_SATELLITE_3D_STYLE = {
         'fill-extrusion-opacity': 0.96,
       },
     },
-
-    // KATMAN D1: Müstakil ve Alçak Evler (<= 11m) - Sıvalı & Ahşap Pervazlı Pencere Dokusu
     {
       id: 'osm-bldg-house-body',
       type: 'fill-extrusion',
@@ -218,8 +222,6 @@ const GLOBE_SATELLITE_3D_STYLE = {
         'fill-extrusion-opacity': 0.96,
       },
     },
-
-    // KATMAN D2: Orta Katlı Apartmanlar (12m - 24m) - Balkonlu Beton & Pencere Izgarası
     {
       id: 'osm-bldg-apt-body',
       type: 'fill-extrusion',
@@ -244,8 +246,6 @@ const GLOBE_SATELLITE_3D_STYLE = {
         'fill-extrusion-opacity': 0.96,
       },
     },
-
-    // KATMAN D3: Yüksek Yapılar ve Ticari Bloklar (> 24m) - Cam Giydirme Cephe (Curtain Wall)
     {
       id: 'osm-bldg-tower-body',
       type: 'fill-extrusion',
@@ -269,8 +269,6 @@ const GLOBE_SATELLITE_3D_STYLE = {
         'fill-extrusion-opacity': 0.96,
       },
     },
-
-    // KATMAN E1: Ev ve Apartman Çatıları (<= 20m) - Oluklu Kiremit Çatı Dokusu
     {
       id: 'osm-bldg-roof-terracotta',
       type: 'fill-extrusion',
@@ -293,8 +291,6 @@ const GLOBE_SATELLITE_3D_STYLE = {
         'fill-extrusion-opacity': 0.98,
       },
     },
-
-    // KATMAN E2: Yüksek Bina Çatıları (> 20m) - Kenetli Arduvaz / Teras Çatı Dokusu
     {
       id: 'osm-bldg-roof-slate',
       type: 'fill-extrusion',
@@ -317,8 +313,6 @@ const GLOBE_SATELLITE_3D_STYLE = {
         'fill-extrusion-opacity': 0.98,
       },
     },
-
-    // Yerleşim ve mahalle etiketleri
     {
       id: 'osm-place-labels',
       type: 'symbol',
@@ -336,7 +330,6 @@ const GLOBE_SATELLITE_3D_STYLE = {
         'text-halo-width': 1.6,
       },
     },
-    // Cadde ve sokak isimleri
     {
       id: 'osm-road-labels',
       type: 'symbol',
@@ -357,14 +350,6 @@ const GLOBE_SATELLITE_3D_STYLE = {
     },
   ],
 };
-
-const PLACEMENT_TOOLS = [
-  { id: 'select', label: 'Seçim Modu' },
-  { id: 'solar_panel', label: '+ Güneş Paneli' },
-  { id: 'green_roof', label: '+ Yeşil Çatı' },
-  { id: 'afforestation', label: '+ Ağaçlandırma' },
-  { id: 'wind_corridor', label: '+ Rüzgâr Koridoru' },
-];
 
 function estimatePolygonAreaM2(ringCoords) {
   if (!Array.isArray(ringCoords) || ringCoords.length < 3) return 450;
@@ -389,57 +374,144 @@ export function CityMap3D({
   simulatedZonesGeoJson = FALLBACK_SIMULATED_ENVIRONMENT_GEOJSON,
   buildingsGeoJson = FALLBACK_BUILDINGS_GEOJSON,
   windCorridorsGeoJson = FALLBACK_WIND_CORRIDORS_GEOJSON,
+  pollutionPointsGeoJson = FALLBACK_POLLUTION_POINTS_GEOJSON,
+  solarRaysGeoJson = FALLBACK_SOLAR_RAYS_GEOJSON,
   interventionsGeoJson = FALLBACK_INTERVENTIONS_GEOJSON,
+  externalEnvData = null,
+  dataEndpointUrl = null,
   initialCenter = [32.6380, 41.2065],
   initialZoom = 15.6,
-  defaultEnvMetric = 'aqi',
   isSimulated,
   onSimulationModeChange,
   onSelectLocation,
   onSelectBuilding,
   onSelectIntervention,
-  onInterventionsChange,
-  onWindCorridorsChange,
 }) {
   const mapContainerRef = useRef(null);
   const mapRef = useRef(null);
-  const activeToolRef = useRef('select');
-  const windStartPointRef = useRef(null);
+  const showWindFlowRef = useRef(true);
 
   const [selectedZoneId, setSelectedZoneId] = useState(null);
   const [selectedBuildingId, setSelectedBuildingId] = useState(null);
-  const [activeEnvMetric, setActiveEnvMetric] = useState(defaultEnvMetric);
-  const [showWind, setShowWind] = useState(true);
-  const [terrainEnabled, setTerrainEnabled] = useState(false);
+  const [inspectedTelemetry, setInspectedTelemetry] = useState(null);
+
+  // Üst Kontrol Çubuğu 4 Ana Aç/Kapa Katmanı
+  const [showWindFlow, setShowWindFlow] = useState(true);
+  const [showAirPollution, setShowAirPollution] = useState(true);
+  const [showSolarRays, setShowSolarRays] = useState(true);
   const [isNightMode, setIsNightMode] = useState(false);
+
   const [simulationMode, setSimulationMode] = useState(Boolean(isSimulated));
   const [interventionFilter, setInterventionFilter] = useState('all');
-  const [activeTool, setActiveTool] = useState('select');
-  const [pendingWindStart, setPendingWindStart] = useState(null);
   const [mapError, setMapError] = useState(null);
 
-  const [localInterventions, setLocalInterventions] = useState(interventionsGeoJson);
+  // Entegre edilen dış veri katmanları
+  const [localZones, setLocalZones] = useState(zonesGeoJson);
+  const [localPollutionPoints, setLocalPollutionPoints] = useState(pollutionPointsGeoJson);
   const [localWindCorridors, setLocalWindCorridors] = useState(windCorridorsGeoJson);
+  const [localSolarRays, setLocalSolarRays] = useState(solarRaysGeoJson);
+  const [localInterventions, setLocalInterventions] = useState(interventionsGeoJson);
 
   useEffect(() => {
-    setLocalInterventions(interventionsGeoJson);
-  }, [interventionsGeoJson]);
+    setLocalZones(zonesGeoJson);
+  }, [zonesGeoJson]);
+
+  useEffect(() => {
+    setLocalPollutionPoints(pollutionPointsGeoJson);
+  }, [pollutionPointsGeoJson]);
 
   useEffect(() => {
     setLocalWindCorridors(windCorridorsGeoJson);
   }, [windCorridorsGeoJson]);
 
   useEffect(() => {
-    activeToolRef.current = activeTool;
-    if (activeTool !== 'wind_corridor') {
-      windStartPointRef.current = null;
-      setPendingWindStart(null);
+    setLocalSolarRays(solarRaysGeoJson);
+  }, [solarRaysGeoJson]);
+
+  useEffect(() => {
+    setLocalInterventions(interventionsGeoJson);
+  }, [interventionsGeoJson]);
+
+  // Data arkadaşının dış sitelerden çektiği veriyi (externalEnvData prop) haritaya uygula
+  useEffect(() => {
+    if (!externalEnvData) return;
+    const normalized = normalizeExternalEnvironmentData(externalEnvData);
+    if (!normalized) return;
+
+    if (normalized.zonesGeoJson) setLocalZones(normalized.zonesGeoJson);
+    if (normalized.pollutionPointsGeoJson) {
+      setLocalPollutionPoints(normalized.pollutionPointsGeoJson);
     }
-    if (mapRef.current) {
-      mapRef.current.getCanvas().style.cursor =
-        activeTool === 'select' ? '' : 'crosshair';
+    if (normalized.windCorridorsGeoJson) {
+      setLocalWindCorridors(normalized.windCorridorsGeoJson);
     }
-  }, [activeTool]);
+    if (normalized.solarRaysGeoJson) {
+      setLocalSolarRays(normalized.solarRaysGeoJson);
+    }
+  }, [externalEnvData]);
+
+  // Opsiyonel API/JSON uç noktasından (dataEndpointUrl) dış veriyi otomatik çek
+  useEffect(() => {
+    if (!dataEndpointUrl) return;
+    let isCancelled = false;
+
+    fetch(dataEndpointUrl)
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      })
+      .then((payload) => {
+        if (isCancelled) return;
+        const normalized = normalizeExternalEnvironmentData(payload);
+        if (!normalized) return;
+        if (normalized.zonesGeoJson) setLocalZones(normalized.zonesGeoJson);
+        if (normalized.pollutionPointsGeoJson) {
+          setLocalPollutionPoints(normalized.pollutionPointsGeoJson);
+        }
+        if (normalized.windCorridorsGeoJson) {
+          setLocalWindCorridors(normalized.windCorridorsGeoJson);
+        }
+        if (normalized.solarRaysGeoJson) {
+          setLocalSolarRays(normalized.solarRaysGeoJson);
+        }
+      })
+      .catch((err) => {
+        if (!isCancelled) {
+          setMapError(`Dış veri bağlantısı uyarısı: ${err.message}`);
+        }
+      });
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [dataEndpointUrl]);
+
+  // Tarayıcı üzerinden özel event ile dış veri gönderilirse yakala
+  useEffect(() => {
+    const handleCustomExternalData = (event) => {
+      const normalized = normalizeExternalEnvironmentData(event?.detail);
+      if (!normalized) return;
+      if (normalized.zonesGeoJson) setLocalZones(normalized.zonesGeoJson);
+      if (normalized.pollutionPointsGeoJson) {
+        setLocalPollutionPoints(normalized.pollutionPointsGeoJson);
+      }
+      if (normalized.windCorridorsGeoJson) {
+        setLocalWindCorridors(normalized.windCorridorsGeoJson);
+      }
+      if (normalized.solarRaysGeoJson) {
+        setLocalSolarRays(normalized.solarRaysGeoJson);
+      }
+    };
+
+    window.addEventListener('ecotwin:external-data', handleCustomExternalData);
+    return () => {
+      window.removeEventListener('ecotwin:external-data', handleCustomExternalData);
+    };
+  }, []);
+
+  useEffect(() => {
+    showWindFlowRef.current = showWindFlow;
+  }, [showWindFlow]);
 
   useEffect(() => {
     if (typeof isSimulated === 'boolean') {
@@ -447,7 +519,7 @@ export function CityMap3D({
     }
   }, [isSimulated]);
 
-  // Gündüz / Gece Şehir Işıkları geçişi
+  // Gece / Gündüz Görünümü ve Güneş Işıkları 3D Aydınlatma Senkronizasyonu
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !map.isStyleLoaded()) return;
@@ -466,18 +538,29 @@ export function CityMap3D({
       map.setPaintProperty('osm-bldg-tower-body', 'fill-extrusion-pattern', `facade-tower-${suffix}`);
     }
     if (map.getLayer('satellite-base')) {
-      map.setPaintProperty('satellite-base', 'raster-brightness-max', isNightMode ? 0.34 : 0.94);
+      map.setPaintProperty('satellite-base', 'raster-brightness-max', isNightMode ? 0.32 : 0.94);
     }
+
+    try {
+      map.setSky({
+        'sky-color': isNightMode ? '#020617' : '#0f172a',
+        'sky-horizon-color': isNightMode ? '#0f172a' : showSolarRays ? '#92400e' : '#1e3a8a',
+        'horizon-fog-blend': 0.45,
+        'fog-color': isNightMode ? '#020617' : '#0f172a',
+        'fog-ground-blend': 0.2,
+        'atmosphere-blend': ['interpolate', ['linear'], ['zoom'], 1, 1, 5, 0.35, 7, 0],
+      });
+    } catch (_) {}
 
     try {
       map.setLight({
         anchor: 'viewport',
-        color: isNightMode ? '#93c5fd' : '#fff7ed',
-        intensity: isNightMode ? 0.32 : 0.65,
-        position: [1.4, 140, 35],
+        color: isNightMode ? '#93c5fd' : showSolarRays ? '#fde68a' : '#e2e8f0',
+        intensity: isNightMode ? 0.32 : showSolarRays ? 0.82 : 0.5,
+        position: showSolarRays ? [1.6, 215, 32] : [1.4, 140, 45],
       });
     } catch (_) {}
-  }, [isNightMode]);
+  }, [isNightMode, showSolarRays]);
 
   const handleToggleSimulation = () => {
     setSimulationMode((prev) => {
@@ -507,59 +590,20 @@ export function CityMap3D({
     if (!mapRef.current) return;
     mapRef.current.flyTo({
       center: [32.6380, 41.2065],
-      zoom: 16.2,
+      zoom: 15.8,
       pitch: 54,
       bearing: -22,
       duration: 1600,
     });
   };
 
-  const handleUndoLastPlacement = () => {
-    if (activeTool === 'wind_corridor' && localWindCorridors.features.length > 0) {
-      const updatedWind = {
-        ...localWindCorridors,
-        meta: { ...localWindCorridors.meta, timestamp: new Date().toISOString() },
-        features: localWindCorridors.features.slice(0, -1),
-      };
-      setLocalWindCorridors(updatedWind);
-      if (onWindCorridorsChange) onWindCorridorsChange(updatedWind);
-      return;
-    }
-
-    if (localInterventions.features.length > 0) {
-      const updatedInt = {
-        ...localInterventions,
-        meta: { ...localInterventions.meta, timestamp: new Date().toISOString() },
-        features: localInterventions.features.slice(0, -1),
-      };
-      setLocalInterventions(updatedInt);
-      if (onInterventionsChange) onInterventionsChange(updatedInt);
-    }
-  };
-
-  const handleClearPlacements = () => {
-    const emptyInt = {
-      ...localInterventions,
-      meta: { ...localInterventions.meta, timestamp: new Date().toISOString() },
-      features: [],
-    };
-    const emptyWind = {
-      ...localWindCorridors,
-      meta: { ...localWindCorridors.meta, timestamp: new Date().toISOString() },
-      features: [],
-    };
-    setLocalInterventions(emptyInt);
-    setLocalWindCorridors(emptyWind);
-    windStartPointRef.current = null;
-    setPendingWindStart(null);
-    if (onInterventionsChange) onInterventionsChange(emptyInt);
-    if (onWindCorridorsChange) onWindCorridorsChange(emptyWind);
-  };
-
   useEffect(() => {
     if (!mapContainerRef.current || mapRef.current) return;
 
-    const initialZones = simulationMode ? simulatedZonesGeoJson : zonesGeoJson;
+    const initialZones = simulationMode ? simulatedZonesGeoJson : localZones;
+    let animationFrameId = null;
+    let dashStepIndex = 0;
+    let lastTick = 0;
 
     let map;
     try {
@@ -582,7 +626,6 @@ export function CityMap3D({
 
     map.addControl(new NavigationControl({ visualizePitch: true }), 'top-right');
 
-    // Prosedürel mimari dokuları stil yüklenmeden hemen önce kaydet
     registerBuildingTextures(map);
 
     map.on('styleimagemissing', () => {
@@ -617,8 +660,8 @@ export function CityMap3D({
 
       try {
         map.setSky({
-          'sky-color': '#020617',
-          'sky-horizon-color': '#1e3a8a',
+          'sky-color': '#0f172a',
+          'sky-horizon-color': '#92400e',
           'horizon-fog-blend': 0.45,
           'fog-color': '#0f172a',
           'fog-ground-blend': 0.2,
@@ -629,9 +672,9 @@ export function CityMap3D({
       try {
         map.setLight({
           anchor: 'viewport',
-          color: '#fff7ed',
-          intensity: 0.65,
-          position: [1.4, 140, 35],
+          color: '#fde68a',
+          intensity: 0.82,
+          position: [1.6, 215, 32],
         });
       } catch (_) {}
     });
@@ -643,21 +686,11 @@ export function CityMap3D({
         map,
         initialZones,
         localWindCorridors,
-        activeEnvMetric
+        localPollutionPoints,
+        localSolarRays
       );
 
-      map.addLayer({
-        id: 'ecotwin-zones-outline',
-        type: 'line',
-        source: 'ecotwin-env-zones',
-        paint: {
-          'line-color': '#10b981',
-          'line-width': 2,
-        },
-      });
-
       registerBuildingLayer(map, buildingsGeoJson, (buildingData) => {
-        if (activeToolRef.current !== 'select') return;
         setSelectedBuildingId(buildingData.id);
         if (onSelectBuilding) {
           onSelectBuilding(buildingData);
@@ -669,176 +702,92 @@ export function CityMap3D({
         localInterventions,
         simulationMode,
         (item) => {
-          if (activeToolRef.current !== 'select') return;
           if (onSelectIntervention) onSelectIntervention(item);
         }
       );
 
-      OSM_BUILDING_INTERACTIVE_LAYERS.forEach((layerId) => {
-        map.on('mouseenter', layerId, () => {
-          if (activeToolRef.current === 'select') {
-            map.getCanvas().style.cursor = 'pointer';
+      // Rüzgâr akışı ileri yönlü animasyon döngüsü
+      const animateWindStream = (timestamp) => {
+        if (timestamp - lastTick > 140) {
+          lastTick = timestamp;
+          if (showWindFlowRef.current && map.getLayer('ecotwin-wind-lines')) {
+            dashStepIndex = (dashStepIndex + 1) % WIND_DASH_SEQUENCE.length;
+            try {
+              map.setPaintProperty(
+                'ecotwin-wind-lines',
+                'line-dasharray',
+                WIND_DASH_SEQUENCE[dashStepIndex]
+              );
+            } catch (_) {}
           }
+        }
+        animationFrameId = requestAnimationFrame(animateWindStream);
+      };
+      animationFrameId = requestAnimationFrame(animateWindStream);
+
+      const interactiveLayers = [
+        ...OSM_BUILDING_INTERACTIVE_LAYERS,
+        'ecotwin-pollution-points',
+        'ecotwin-wind-lines',
+        'ecotwin-solar-beams',
+      ];
+
+      interactiveLayers.forEach((layerId) => {
+        map.on('mouseenter', layerId, () => {
+          map.getCanvas().style.cursor = 'pointer';
         });
         map.on('mouseleave', layerId, () => {
-          if (activeToolRef.current === 'select') {
-            map.getCanvas().style.cursor = '';
-          }
+          map.getCanvas().style.cursor = '';
         });
       });
 
       map.on('click', (e) => {
-        const tool = activeToolRef.current;
+        // 1. Hava Kirliliği İstasyonu / Rüzgâr / Güneş Işını Telemetri Kontrolü
+        const envSensorHits = map.queryRenderedFeatures(e.point, {
+          layers: [
+            'ecotwin-pollution-points',
+            'ecotwin-wind-lines',
+            'ecotwin-solar-beams',
+          ].filter((id) => map.getLayer(id)),
+        });
 
-        // 1. Manuel Rüzgâr Koridoru Çizimi
-        if (tool === 'wind_corridor') {
-          const clickedCoord = [
-            Number(e.lngLat.lng.toFixed(6)),
-            Number(e.lngLat.lat.toFixed(6)),
-          ];
-
-          if (!windStartPointRef.current) {
-            windStartPointRef.current = clickedCoord;
-            setPendingWindStart(clickedCoord);
-            return;
+        if (envSensorHits.length > 0) {
+          const hit = envSensorHits[0];
+          const props = hit.properties || {};
+          const telemetryData = {
+            id: props.id,
+            name: props.name || 'Karabük Çevre Ölçüm Noktası',
+            layer_type: hit.layer?.id,
+            aqi: props.aqi != null ? Number(props.aqi) : null,
+            pm25: props.pm25 != null ? Number(props.pm25) : null,
+            pm10: props.pm10 != null ? Number(props.pm10) : null,
+            no2: props.no2 != null ? Number(props.no2) : null,
+            wind_speed_ms:
+              props.wind_speed_ms != null ? Number(props.wind_speed_ms) : null,
+            wind_direction_deg:
+              props.wind_direction_deg != null
+                ? Number(props.wind_direction_deg)
+                : null,
+            solar_radiation_wm2:
+              props.solar_radiation_wm2 != null
+                ? Number(props.solar_radiation_wm2)
+                : null,
+            uv_index: props.uv_index != null ? Number(props.uv_index) : null,
+            source: props.source || 'Entegre Veri Kaynağı',
+            latitude: Number(props.latitude || e.lngLat.lat.toFixed(6)),
+            longitude: Number(props.longitude || e.lngLat.lng.toFixed(6)),
+          };
+          setInspectedTelemetry(telemetryData);
+          if (onSelectLocation) {
+            onSelectLocation({
+              ...telemetryData,
+              is_simulated: simulationMode,
+            });
           }
-
-          const startCoord = windStartPointRef.current;
-          const bearingDeg = calculateWindBearingDeg(startCoord, clickedCoord);
-          const newWindFeature = {
-            type: 'Feature',
-            properties: {
-              id: `wind-custom-${Date.now()}`,
-              name: `Rüzgâr Koridoru (${bearingDeg}°)`,
-              wind_speed_ms: 2.3,
-              wind_direction_deg: bearingDeg,
-            },
-            geometry: {
-              type: 'LineString',
-              coordinates: [startCoord, clickedCoord],
-            },
-          };
-
-          windStartPointRef.current = null;
-          setPendingWindStart(null);
-          setShowWind(true);
-
-          setLocalWindCorridors((prev) => {
-            const updated = {
-              ...prev,
-              meta: {
-                source: 'UserManualPlacement',
-                is_mock: false,
-                is_simulated: true,
-                timestamp: new Date().toISOString(),
-              },
-              features: [...prev.features, newWindFeature],
-            };
-            if (onWindCorridorsChange) onWindCorridorsChange(updated);
-            return updated;
-          });
           return;
         }
 
-        // 2. Manuel Güneş Paneli, Yeşil Çatı veya Ağaçlandırma Yerleştirme
-        if (
-          tool === 'solar_panel' ||
-          tool === 'green_roof' ||
-          tool === 'afforestation'
-        ) {
-          const renderedFeatures = map.queryRenderedFeatures(e.point);
-          const clickedBuilding = renderedFeatures.find(
-            (f) =>
-              (f.layer?.id === 'ecotwin-buildings-3d' ||
-                OSM_BUILDING_INTERACTIVE_LAYERS.includes(f.layer?.id)) &&
-              f.geometry?.type === 'Polygon'
-          );
-
-          const lng = Number(e.lngLat.lng.toFixed(6));
-          const lat = Number(e.lngLat.lat.toFixed(6));
-
-          const rawHeight = Number(
-            clickedBuilding?.properties?.height_m ||
-              clickedBuilding?.properties?.render_height ||
-              8
-          );
-
-          const roofBaseHeight =
-            tool === 'afforestation' ? 0 : Number((rawHeight + 0.95).toFixed(2));
-
-          const polygonCoords =
-            tool !== 'afforestation' && clickedBuilding?.geometry?.coordinates
-              ? clickedBuilding.geometry.coordinates
-              : createFootprintPolygon(lng, lat);
-
-          const areaM2 = clickedBuilding?.properties?.rooftop_area_m2
-            ? Number(clickedBuilding.properties.rooftop_area_m2)
-            : estimatePolygonAreaM2(polygonCoords[0]);
-
-          const estKwp = Math.round(areaM2 * 0.7 * 0.21);
-
-          const titleMap = {
-            solar_panel: clickedBuilding?.properties?.name
-              ? `${clickedBuilding.properties.name} Çatı GES`
-              : `3D Çatı Güneş Paneli (${estKwp} kWp)`,
-            green_roof: clickedBuilding?.properties?.name
-              ? `${clickedBuilding.properties.name} Yeşil Çatı`
-              : `3D Yeşil Çatı Uygulaması (${areaM2} m²)`,
-            afforestation: '3D Ağaçlandırma Alanı',
-          };
-
-          const newFeature = {
-            type: 'Feature',
-            properties: {
-              id: `int-${tool}-${Date.now()}`,
-              building_id:
-                clickedBuilding?.properties?.parent_id ||
-                clickedBuilding?.properties?.id ||
-                `osm-bldg-${lng}-${lat}`,
-              intervention_type: tool,
-              title: titleMap[tool],
-              base_height_m: roofBaseHeight,
-              top_height_m:
-                tool === 'afforestation'
-                  ? 9
-                  : Number((roofBaseHeight + 1.2).toFixed(2)),
-              estimated_capacity_kwp: tool === 'solar_panel' ? estKwp : 0,
-              annual_co2_offset_tons:
-                tool === 'solar_panel'
-                  ? Math.max(12, Math.round(estKwp * 0.62))
-                  : tool === 'afforestation'
-                    ? 35
-                    : 16,
-              latitude: lat,
-              longitude: lng,
-            },
-            geometry: {
-              type: 'Polygon',
-              coordinates: polygonCoords,
-            },
-          };
-
-          setSimulationMode(true);
-          if (onSimulationModeChange) onSimulationModeChange(true);
-
-          setLocalInterventions((prev) => {
-            const updated = {
-              ...prev,
-              meta: {
-                source: 'UserManualPlacement',
-                is_mock: false,
-                is_simulated: true,
-                timestamp: new Date().toISOString(),
-              },
-              features: [...prev.features, newFeature],
-            };
-            if (onInterventionsChange) onInterventionsChange(updated);
-            return updated;
-          });
-          return;
-        }
-
-        // 3. Seçim Modu
+        // 2. Pilot ve OSM Binaları
         const pilotHits = map.queryRenderedFeatures(e.point, {
           layers: ['ecotwin-buildings-3d'],
         });
@@ -882,27 +831,32 @@ export function CityMap3D({
           return;
         }
 
-        const zoneHits = map.queryRenderedFeatures(e.point, {
-          layers: ['ecotwin-env-fill'],
-        });
-        const feature = zoneHits?.[0];
-        if (!feature) return;
-
-        const props = feature.properties;
-        setSelectedZoneId(props.id);
-
-        if (onSelectLocation) {
-          onSelectLocation({
-            id: props.id,
-            name: props.name,
-            latitude: Number(props.latitude),
-            longitude: Number(props.longitude),
-            aqi: Number(props.aqi),
-            temperature_c: Number(props.temperature_c),
-            green_area_pct: Number(props.green_area_pct),
-            solar_radiation_wm2: Number(props.solar_radiation_wm2),
-            is_simulated: simulationMode,
+        // 3. Bölge Poligonu İnceleme
+        if (map.getLayer('ecotwin-env-fill')) {
+          const zoneHits = map.queryRenderedFeatures(e.point, {
+            layers: ['ecotwin-env-fill'],
           });
+          const feature = zoneHits?.[0];
+          if (feature) {
+            const props = feature.properties;
+            setSelectedZoneId(props.id);
+            const locPayload = {
+              id: props.id,
+              name: props.name,
+              latitude: Number(props.latitude),
+              longitude: Number(props.longitude),
+              aqi: Number(props.aqi),
+              pm25: Number(props.pm25 || 28),
+              temperature_c: Number(props.temperature_c),
+              green_area_pct: Number(props.green_area_pct),
+              solar_radiation_wm2: Number(props.solar_radiation_wm2),
+              is_simulated: simulationMode,
+            };
+            setInspectedTelemetry(locPayload);
+            if (onSelectLocation) {
+              onSelectLocation(locPayload);
+            }
+          }
         }
       });
     });
@@ -910,28 +864,30 @@ export function CityMap3D({
     mapRef.current = map;
 
     return () => {
+      if (animationFrameId) cancelAnimationFrame(animationFrameId);
       map.remove();
       mapRef.current = null;
     };
   }, []);
 
+  // Veri kaynakları güncellendiğinde haritaya aktar
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !map.isStyleLoaded()) return;
 
     const envSource = map.getSource('ecotwin-env-zones');
     if (envSource) {
-      envSource.setData(simulationMode ? simulatedZonesGeoJson : zonesGeoJson);
+      envSource.setData(simulationMode ? simulatedZonesGeoJson : localZones);
     }
-  }, [simulationMode, zonesGeoJson, simulatedZonesGeoJson]);
+  }, [simulationMode, localZones, simulatedZonesGeoJson]);
 
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !map.isStyleLoaded()) return;
 
-    const buildingSource = map.getSource('ecotwin-buildings');
-    if (buildingSource) buildingSource.setData(buildingsGeoJson);
-  }, [buildingsGeoJson]);
+    const pollutionSource = map.getSource('ecotwin-pollution-points');
+    if (pollutionSource) pollutionSource.setData(localPollutionPoints);
+  }, [localPollutionPoints]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -940,6 +896,22 @@ export function CityMap3D({
     const windSource = map.getSource('ecotwin-wind-corridors');
     if (windSource) windSource.setData(localWindCorridors);
   }, [localWindCorridors]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !map.isStyleLoaded()) return;
+
+    const solarSource = map.getSource('ecotwin-solar-rays');
+    if (solarSource) solarSource.setData(localSolarRays);
+  }, [localSolarRays]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !map.isStyleLoaded()) return;
+
+    const buildingSource = map.getSource('ecotwin-buildings');
+    if (buildingSource) buildingSource.setData(buildingsGeoJson);
+  }, [buildingsGeoJson]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -956,40 +928,24 @@ export function CityMap3D({
     updateInterventionLayerState(map, simulationMode, interventionFilter);
   }, [simulationMode, interventionFilter]);
 
+  // 3 Katman Aç/Kapa Görünürlük Kontrolleri
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !map.getLayer('ecotwin-env-fill')) return;
-
-    map.setPaintProperty(
-      'ecotwin-env-fill',
-      'fill-color',
-      getEnvironmentFillColorExpression(activeEnvMetric)
-    );
-  }, [activeEnvMetric]);
+    if (!map || !map.isStyleLoaded()) return;
+    setWindFlowVisibility(map, showWindFlow);
+  }, [showWindFlow]);
 
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !map.getLayer('ecotwin-wind-lines')) return;
-
-    const visibility = showWind ? 'visible' : 'none';
-    map.setLayoutProperty('ecotwin-wind-lines', 'visibility', visibility);
-    if (map.getLayer('ecotwin-wind-labels')) {
-      map.setLayoutProperty('ecotwin-wind-labels', 'visibility', visibility);
-    }
-  }, [showWind]);
+    if (!map || !map.isStyleLoaded()) return;
+    setAirPollutionVisibility(map, showAirPollution);
+  }, [showAirPollution]);
 
   useEffect(() => {
     const map = mapRef.current;
-    if (!map) return;
-
-    try {
-      if (terrainEnabled) {
-        map.setTerrain({ source: 'ecotwin-terrain', exaggeration: 0.85 });
-      } else {
-        map.setTerrain(null);
-      }
-    } catch (_) {}
-  }, [terrainEnabled]);
+    if (!map || !map.isStyleLoaded()) return;
+    setSolarRaysVisibility(map, showSolarRays);
+  }, [showSolarRays]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -1014,15 +970,16 @@ export function CityMap3D({
     );
   }, [selectedBuildingId]);
 
-  const activeZoneMeta = simulationMode
-    ? simulatedZonesGeoJson?.meta
-    : zonesGeoJson?.meta;
+  const integratedSourceName =
+    localPollutionPoints?.meta?.is_mock === false
+      ? localPollutionPoints.meta.source
+      : localWindCorridors?.meta?.is_mock === false
+        ? localWindCorridors.meta.source
+        : localSolarRays?.meta?.is_mock === false
+          ? localSolarRays.meta.source
+          : null;
 
-  const isMockActive =
-    activeZoneMeta?.is_mock || buildingsGeoJson?.meta?.is_mock;
-
-  const totalPlacedCount =
-    localInterventions.features.length + localWindCorridors.features.length;
+  const isMockActive = !integratedSourceName;
 
   return (
     <div
@@ -1041,7 +998,7 @@ export function CityMap3D({
         className="w-full h-full"
       />
 
-      {/* Harita Üstü Kontrol Çubuğu */}
+      {/* Harita Üstü Tek Satır Kontrol Çubuğu */}
       <div
         style={{
           position: 'absolute',
@@ -1055,100 +1012,101 @@ export function CityMap3D({
         }}
         className="absolute top-3 left-3 z-10 flex flex-col gap-2 max-w-[calc(100%-60px)]"
       >
-        {/* 1. Satır: Çevre Katmanları, Atmosfer/Gece ve Mod Geçişi */}
         <div
           style={{
             display: 'flex',
             flexWrap: 'wrap',
             alignItems: 'center',
             gap: '6px',
-            background: 'rgba(2, 6, 23, 0.88)',
+            background: 'rgba(2, 6, 23, 0.92)',
             padding: '8px',
             borderRadius: '8px',
             border: '1px solid #334155',
           }}
           className="flex flex-wrap items-center gap-1.5 bg-slate-950/90 backdrop-blur-sm p-2 rounded-lg border border-slate-700"
         >
-          {ENVIRONMENT_LAYER_OPTIONS.map((option) => (
-            <button
-              key={option.id}
-              type="button"
-              onClick={() => setActiveEnvMetric(option.id)}
-              style={{
-                padding: '4px 10px',
-                fontSize: '12px',
-                borderRadius: '6px',
-                border: 'none',
-                cursor: 'pointer',
-                background: activeEnvMetric === option.id ? '#059669' : '#1e293b',
-                color: '#f8fafc',
-              }}
-              className={`px-2.5 py-1 text-xs font-medium rounded transition-colors ${
-                activeEnvMetric === option.id
-                  ? 'bg-emerald-600 text-white'
-                  : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-              }`}
-            >
-              {option.label}
-            </button>
-          ))}
-
+          {/* 1. Rüzgar Akışı Aç/Kapa */}
           <button
             type="button"
-            onClick={() => setShowWind((prev) => !prev)}
+            onClick={() => setShowWindFlow((prev) => !prev)}
             style={{
-              padding: '4px 10px',
+              padding: '5px 11px',
               fontSize: '12px',
+              fontWeight: 600,
               borderRadius: '6px',
               cursor: 'pointer',
-              background: showWind ? '#0c4a6e' : '#1e293b',
-              color: showWind ? '#bae6fd' : '#94a3b8',
-              border: '1px solid #0284c7',
+              background: showWindFlow ? '#0369a1' : '#1e293b',
+              color: showWindFlow ? '#e0f2fe' : '#94a3b8',
+              border: showWindFlow ? '1px solid #38bdf8' : '1px solid #334155',
             }}
-            className="px-2.5 py-1 text-xs font-medium rounded border border-sky-600 bg-sky-900/80 text-sky-200"
+            className="px-2.5 py-1 text-xs font-semibold rounded border transition-colors"
           >
-            Rüzgâr: {showWind ? 'Açık' : 'Kapalı'}
+            Rüzgar Akışı: {showWindFlow ? 'Açık' : 'Kapalı'}
           </button>
 
+          {/* 2. Hava Kirliliği Aç/Kapa */}
           <button
             type="button"
-            onClick={() => setTerrainEnabled((prev) => !prev)}
+            onClick={() => setShowAirPollution((prev) => !prev)}
             style={{
-              padding: '4px 10px',
+              padding: '5px 11px',
               fontSize: '12px',
+              fontWeight: 600,
               borderRadius: '6px',
               cursor: 'pointer',
-              background: terrainEnabled ? '#065f46' : '#1e293b',
-              color: terrainEnabled ? '#a7f3d0' : '#94a3b8',
-              border: '1px solid #10b981',
+              background: showAirPollution ? '#991b1b' : '#1e293b',
+              color: showAirPollution ? '#fecaca' : '#94a3b8',
+              border: showAirPollution ? '1px solid #f87171' : '1px solid #334155',
             }}
-            className="px-2.5 py-1 text-xs font-medium rounded border border-emerald-600 bg-emerald-900/80 text-emerald-200"
+            className="px-2.5 py-1 text-xs font-semibold rounded border transition-colors"
           >
-            3D Arazi: {terrainEnabled ? 'Açık' : 'Kapalı'}
+            Hava Kirliliği: {showAirPollution ? 'Açık' : 'Kapalı'}
           </button>
 
+          {/* 3. Güneş Işıkları Aç/Kapa */}
+          <button
+            type="button"
+            onClick={() => setShowSolarRays((prev) => !prev)}
+            style={{
+              padding: '5px 11px',
+              fontSize: '12px',
+              fontWeight: 600,
+              borderRadius: '6px',
+              cursor: 'pointer',
+              background: showSolarRays ? '#b45309' : '#1e293b',
+              color: showSolarRays ? '#fef08a' : '#94a3b8',
+              border: showSolarRays ? '1px solid #facc15' : '1px solid #334155',
+            }}
+            className="px-2.5 py-1 text-xs font-semibold rounded border transition-colors"
+          >
+            Güneş Işıkları: {showSolarRays ? 'Açık' : 'Kapalı'}
+          </button>
+
+          {/* 4. Gece / Gündüz Görünümü Aç/Kapa */}
           <button
             type="button"
             onClick={() => setIsNightMode((prev) => !prev)}
             style={{
-              padding: '4px 10px',
+              padding: '5px 11px',
               fontSize: '12px',
+              fontWeight: 600,
               borderRadius: '6px',
               cursor: 'pointer',
-              background: isNightMode ? '#78350f' : '#1e293b',
-              color: isNightMode ? '#fde68a' : '#e2e8f0',
-              border: '1px solid #f59e0b',
+              background: isNightMode ? '#312e81' : '#0f766e',
+              color: '#f8fafc',
+              border: isNightMode ? '1px solid #818cf8' : '1px solid #2dd4bf',
             }}
-            className="px-2.5 py-1 text-xs font-medium rounded border border-amber-500 bg-amber-950 text-amber-200"
+            className="px-2.5 py-1 text-xs font-semibold rounded border transition-colors"
           >
-            {isNightMode ? 'Gece Işıkları: Açık' : 'Gündüz Görünümü'}
+            {isNightMode ? 'Gece Görünümü' : 'Gündüz Görünümü'}
           </button>
 
+          {/* Simülasyon Modu Geçişi */}
           <button
             type="button"
             onClick={handleToggleSimulation}
             style={{
-              padding: '4px 10px',
+              padding: '5px 11px',
               fontSize: '12px',
               fontWeight: 600,
               borderRadius: '6px',
@@ -1161,47 +1119,6 @@ export function CityMap3D({
           >
             {simulationMode ? 'Mod: Simulated (Sonrası)' : 'Mod: Baseline (Mevcut)'}
           </button>
-        </div>
-
-        {/* 2. Satır: Manuel Yerleştirme & Kamera Kısayolları */}
-        <div
-          style={{
-            display: 'flex',
-            flexWrap: 'wrap',
-            alignItems: 'center',
-            gap: '6px',
-            background: 'rgba(2, 6, 23, 0.88)',
-            padding: '7px 8px',
-            borderRadius: '8px',
-            border: '1px solid #0f766e',
-            width: 'fit-content',
-          }}
-          className="flex flex-wrap items-center gap-1.5 bg-slate-950/90 backdrop-blur-sm px-2 py-1.5 rounded-lg border border-teal-700 w-fit"
-        >
-          {PLACEMENT_TOOLS.map((tool) => (
-            <button
-              key={tool.id}
-              type="button"
-              onClick={() => setActiveTool(tool.id)}
-              style={{
-                padding: '4px 9px',
-                fontSize: '12px',
-                borderRadius: '6px',
-                border: 'none',
-                cursor: 'pointer',
-                background: activeTool === tool.id ? '#0d9488' : '#1e293b',
-                color: '#f8fafc',
-                fontWeight: activeTool === tool.id ? 600 : 400,
-              }}
-              className={`px-2.5 py-1 text-xs rounded transition-colors ${
-                activeTool === tool.id
-                  ? 'bg-teal-600 text-white font-semibold'
-                  : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-              }`}
-            >
-              {tool.label}
-            </button>
-          ))}
 
           <span style={{ color: '#475569' }}>|</span>
 
@@ -1209,7 +1126,7 @@ export function CityMap3D({
             type="button"
             onClick={handleFlyToGlobe}
             style={{
-              padding: '4px 9px',
+              padding: '5px 10px',
               fontSize: '12px',
               borderRadius: '6px',
               border: '1px solid #3b82f6',
@@ -1226,7 +1143,7 @@ export function CityMap3D({
             type="button"
             onClick={handleFlyToKarabuk}
             style={{
-              padding: '4px 9px',
+              padding: '5px 10px',
               fontSize: '12px',
               borderRadius: '6px',
               border: '1px solid #10b981',
@@ -1238,64 +1155,7 @@ export function CityMap3D({
           >
             Karabük 3D Odak
           </button>
-
-          {totalPlacedCount > 0 && (
-            <>
-              <button
-                type="button"
-                onClick={handleUndoLastPlacement}
-                style={{
-                  padding: '4px 9px',
-                  fontSize: '12px',
-                  borderRadius: '6px',
-                  border: '1px solid #475569',
-                  cursor: 'pointer',
-                  background: '#334155',
-                  color: '#f8fafc',
-                }}
-                className="px-2 py-1 text-xs rounded bg-slate-700 text-slate-100 hover:bg-slate-600"
-              >
-                Geri Al
-              </button>
-              <button
-                type="button"
-                onClick={handleClearPlacements}
-                style={{
-                  padding: '4px 9px',
-                  fontSize: '12px',
-                  borderRadius: '6px',
-                  border: '1px solid #991b1b',
-                  cursor: 'pointer',
-                  background: '#7f1d1d',
-                  color: '#fecaca',
-                }}
-                className="px-2 py-1 text-xs rounded bg-red-900 text-red-200 hover:bg-red-800"
-              >
-                Temizle ({totalPlacedCount})
-              </button>
-            </>
-          )}
         </div>
-
-        {/* Rüzgâr Koridoru Yönergesi */}
-        {activeTool === 'wind_corridor' && (
-          <div
-            style={{
-              background: 'rgba(12, 74, 110, 0.95)',
-              color: '#e0f2fe',
-              fontSize: '12px',
-              padding: '5px 10px',
-              borderRadius: '6px',
-              border: '1px solid #0284c7',
-              width: 'fit-content',
-            }}
-            className="bg-sky-950/95 text-sky-100 text-xs px-2.5 py-1 rounded border border-sky-600 w-fit"
-          >
-            {pendingWindStart
-              ? 'Rüzgâr koridoru bitiş noktası için haritada ikinci bir yere tıkla.'
-              : 'Rüzgâr koridoru başlangıç noktası için haritada ilk noktaya tıkla.'}
-          </div>
-        )}
 
         {/* Simülasyon Modu Aktifken Müdahale Filtreleri */}
         {simulationMode && localInterventions.features.length > 0 && (
@@ -1340,7 +1200,89 @@ export function CityMap3D({
         )}
       </div>
 
-      {/* Alt Bilgi ve Veri Etiketleri */}
+      {/* Sağ Alt: Tıklanan Hava Kirliliği / Rüzgâr / Güneş Noktası Canlı Veri Kartı */}
+      {inspectedTelemetry && (
+        <div
+          style={{
+            position: 'absolute',
+            bottom: '48px',
+            right: '12px',
+            zIndex: 15,
+            width: '275px',
+            background: 'rgba(2, 6, 23, 0.94)',
+            border: '1px solid #38bdf8',
+            borderRadius: '10px',
+            padding: '11px',
+            color: '#f8fafc',
+            boxShadow: '0 10px 25px rgba(0,0,0,0.6)',
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'flex-start',
+              gap: '8px',
+              marginBottom: '6px',
+            }}
+          >
+            <div>
+              <div style={{ fontSize: '10px', color: '#38bdf8', fontWeight: 600 }}>
+                Entegre Çevre Verisi • {inspectedTelemetry.source || 'Harici Kaynak'}
+              </div>
+              <div style={{ fontSize: '13px', fontWeight: 700, marginTop: '2px' }}>
+                {inspectedTelemetry.name}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setInspectedTelemetry(null)}
+              style={{
+                background: '#1e293b',
+                color: '#94a3b8',
+                border: 'none',
+                borderRadius: '4px',
+                padding: '2px 7px',
+                cursor: 'pointer',
+                fontSize: '12px',
+              }}
+            >
+              ✕
+            </button>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '12px' }}>
+            {inspectedTelemetry.aqi != null && (
+              <div>
+                Hava Kirliliği (AQI):{' '}
+                <strong style={{ color: '#fca5a5' }}>{inspectedTelemetry.aqi}</strong>
+                {inspectedTelemetry.pm25 != null && ` • PM2.5: ${inspectedTelemetry.pm25} µg/m³`}
+              </div>
+            )}
+            {inspectedTelemetry.wind_speed_ms != null && (
+              <div>
+                Rüzgar Akışı:{' '}
+                <strong style={{ color: '#7dd3fc' }}>
+                  {inspectedTelemetry.wind_speed_ms} m/s
+                </strong>
+                {inspectedTelemetry.wind_direction_deg != null &&
+                  ` • Yön: ${inspectedTelemetry.wind_direction_deg}°`}
+              </div>
+            )}
+            {inspectedTelemetry.solar_radiation_wm2 != null && (
+              <div>
+                Güneş Işınımı:{' '}
+                <strong style={{ color: '#fde047' }}>
+                  {inspectedTelemetry.solar_radiation_wm2} W/m²
+                </strong>
+                {inspectedTelemetry.uv_index != null && ` • UV: ${inspectedTelemetry.uv_index}`}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Alt Bilgi ve Veri Entegrasyonu Etiketleri */}
       <div
         style={{
           position: 'absolute',
@@ -1367,6 +1309,40 @@ export function CityMap3D({
         >
           Prosedürel Cephe Dokulu 3D Mimari Şehir
         </span>
+
+        {integratedSourceName ? (
+          <span
+            style={{
+              background: 'rgba(6, 78, 59, 0.94)',
+              color: '#a7f3d0',
+              fontSize: '12px',
+              fontWeight: 600,
+              padding: '4px 10px',
+              borderRadius: '6px',
+              border: '1px solid #10b981',
+            }}
+            className="bg-emerald-950/95 text-emerald-200 text-xs font-semibold px-2.5 py-1 rounded border border-emerald-500"
+          >
+            Dış Veri Entegre Edildi: {integratedSourceName}
+          </span>
+        ) : (
+          isMockActive && (
+            <span
+              style={{
+                background: 'rgba(69, 26, 3, 0.9)',
+                color: '#fde68a',
+                fontSize: '12px',
+                padding: '4px 10px',
+                borderRadius: '6px',
+                border: '1px solid #b45309',
+              }}
+              className="bg-amber-950/90 text-amber-200 text-xs px-2.5 py-1 rounded border border-amber-700"
+            >
+              Örnek Veri Aktif (Data Modülü Bekleniyor)
+            </span>
+          )
+        )}
+
         {mapError && (
           <span
             style={{
@@ -1380,36 +1356,6 @@ export function CityMap3D({
             className="bg-red-950/95 text-red-200 text-xs px-2.5 py-1 rounded border border-red-500"
           >
             Harita Uyarısı: {mapError}
-          </span>
-        )}
-        {simulationMode && (
-          <span
-            style={{
-              background: 'rgba(30, 27, 75, 0.9)',
-              color: '#c7d2fe',
-              fontSize: '12px',
-              padding: '4px 10px',
-              borderRadius: '6px',
-              border: '1px solid #4f46e5',
-            }}
-            className="bg-indigo-950/90 text-indigo-200 text-xs px-2.5 py-1 rounded border border-indigo-600"
-          >
-            Simülasyon Projeksiyonu (is_simulated: true)
-          </span>
-        )}
-        {isMockActive && (
-          <span
-            style={{
-              background: 'rgba(69, 26, 3, 0.9)',
-              color: '#fde68a',
-              fontSize: '12px',
-              padding: '4px 10px',
-              borderRadius: '6px',
-              border: '1px solid #b45309',
-            }}
-            className="bg-amber-950/90 text-amber-200 text-xs px-2.5 py-1 rounded border border-amber-700"
-          >
-            Mock Veri Aktif (SampleData)
           </span>
         )}
       </div>

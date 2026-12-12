@@ -12,7 +12,16 @@ export {
   FALLBACK_WIND_CORRIDORS_GEOJSON,
   getEnvironmentFillColorExpression,
   registerEnvironmentLayers,
+  setAirPollutionVisibility,
+  setSolarRaysVisibility,
+  setWindFlowVisibility,
 } from './environment/EnvironmentLayer';
+export {
+  createDirectionalRayCoords,
+  FALLBACK_POLLUTION_POINTS_GEOJSON,
+  FALLBACK_SOLAR_RAYS_GEOJSON,
+  normalizeExternalEnvironmentData,
+} from './environment/ExternalDataAdapter';
 export {
   createFootprintPolygon,
   FALLBACK_INTERVENTIONS_GEOJSON,
