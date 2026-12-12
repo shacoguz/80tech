@@ -349,6 +349,15 @@ def building_category(building_type: str | None) -> str:
     return CATEGORY_BY_TYPE.get(building_type or "yes", "other")
 
 
+def classify_density(density_per_ha: float, coverage: float) -> str:
+    """Urban / suburban / rural thresholds shared by area_context and /api/land-use."""
+    if density_per_ha >= URBAN_MIN_DENSITY_PER_HA or coverage >= URBAN_MIN_COVERAGE:
+        return "urban"
+    if density_per_ha < RURAL_MAX_DENSITY_PER_HA and coverage < RURAL_MAX_COVERAGE:
+        return "rural"
+    return "suburban"
+
+
 def area_context(records: list[dict[str, Any]], radius_m: float) -> dict[str, Any]:
     """Urban / suburban / rural from recorded building density and coverage around the point.
 
@@ -363,12 +372,7 @@ def area_context(records: list[dict[str, Any]], radius_m: float) -> dict[str, An
     inside = [r for r in records if r["distance_to_boundary_m"] <= radius_m]
     density = len(inside) / (circle_m2 / 10_000)
     coverage = min(1.0, sum(r["footprint_area_m2"] for r in inside) / circle_m2)
-    if density >= URBAN_MIN_DENSITY_PER_HA or coverage >= URBAN_MIN_COVERAGE:
-        label = "urban"
-    elif density < RURAL_MAX_DENSITY_PER_HA and coverage < RURAL_MAX_COVERAGE:
-        label = "rural"
-    else:
-        label = "suburban"
+    label = classify_density(density, coverage)
     return {
         "classification": label, "building_density_per_ha": round(density, 2), "built_up_ratio": round(coverage, 3),
         "radius_m": radius_m,

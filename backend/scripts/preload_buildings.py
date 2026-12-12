@@ -6,6 +6,7 @@ clicks elsewhere in Turkey still query Overpass as usual.
 Usage (from backend/):
     .venv\\Scripts\\python.exe scripts\\preload_buildings.py                      # Karabük centre, 3000 m
     .venv\\Scripts\\python.exe scripts\\preload_buildings.py 41.2508 32.6942 2000 # Safranbolu
+    .venv\\Scripts\\python.exe scripts\\preload_buildings.py --layer green         # green areas (separate files)
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ async def main() -> int:
     parser.add_argument("latitude", nargs="?", type=float, default=41.2049)
     parser.add_argument("longitude", nargs="?", type=float, default=32.6277)
     parser.add_argument("radius_m", nargs="?", type=float, default=3000.0)
+    parser.add_argument("--layer", choices=sorted(ops.LAYERS), default="buildings")
     args = parser.parse_args()
     if not (35.5 <= args.latitude <= 42.5 and 25.5 <= args.longitude <= 45.0):
         parser.error("coordinates outside Turkey")
@@ -47,7 +49,7 @@ async def main() -> int:
     started = time.monotonic()
     try:
         value = await ops.run_query(client, long_running,
-                                    ops.area_query(lat, lon, args.radius_m, PRELOAD_QUERY_TIMEOUT_S),
+                                    ops.LAYERS[args.layer][0](lat, lon, args.radius_m, PRELOAD_QUERY_TIMEOUT_S),
                                     max_elements=200_000)
     except UpstreamError as exc:
         print(f"Overpass failed: {exc.message} {exc.details}")
@@ -57,8 +59,8 @@ async def main() -> int:
     if value["partial"] or value["element_cap_reached"]:
         print(f"Incomplete result ({value['remark']}); not saved.")
         return 1
-    ops.save_area_to_disk(settings, lat, lon, args.radius_m, value)
-    path = ops._disk_path(settings, lat, lon, args.radius_m)
+    ops.save_area_to_disk(settings, lat, lon, args.radius_m, value, args.layer)
+    path = ops._disk_path(settings, lat, lon, args.radius_m, args.layer)
     print(f"Saved {len(value['elements'])} OSM elements from {value['server']} "
           f"(OSM data {value['osm_base_timestamp']}) in {time.monotonic() - started:.1f} s -> {path} "
           f"({path.stat().st_size / 1e6:.1f} MB)")

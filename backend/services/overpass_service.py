@@ -1,4 +1,4 @@
-"""OpenStreetMap building data via the Overpass API.
+"""OpenStreetMap building and green-area data via the Overpass API.
 
 - POST [out:json] queries; servers from settings.overpass_urls are tried in order, one attempt each,
   within settings.overpass_total_budget_s (no unbounded retries).
@@ -75,6 +75,33 @@ def area_query(latitude: float, longitude: float, radius_m: float, timeout_s: in
         f");\n"
         f"out body geom qt;"
     )
+
+
+GREEN_TAGS = {
+    "leisure": ("park", "garden"),
+    "landuse": ("forest", "grass", "meadow", "recreation_ground",
+                "farmland", "orchard", "vineyard", "greenhouse_horticulture", "plant_nursery"),
+    "natural": ("wood", "grassland", "scrub"),
+}
+
+
+def green_query(latitude: float, longitude: float, radius_m: float, timeout_s: int = QUERY_TIMEOUT_S) -> str:
+    """Recorded green / recreation / agricultural areas (ways + multipolygon relations). No single trees."""
+    around = f"(around:{radius_m:.0f},{latitude:.6f},{longitude:.6f})"
+    lines = []
+    for key, values in GREEN_TAGS.items():
+        regex = "^(" + "|".join(values) + ")$"
+        lines.append(f'  way["{key}"~"{regex}"]{around};')
+        lines.append(f'  relation["{key}"~"{regex}"]["type"="multipolygon"]{around};')
+    return (f"[out:json][timeout:{timeout_s}][maxsize:{QUERY_MAXSIZE_BYTES}];\n(\n" + "\n".join(lines)
+            + "\n);\nout body geom qt;")
+
+
+# layer -> (query builder, memory-cache key prefix, disk sub-folder). Buildings keep the original layout.
+LAYERS: dict[str, tuple[Callable[..., str], str, str]] = {
+    "buildings": (area_query, "overpass-area", ""),
+    "green": (green_query, "overpass-green", "green"),
+}
 
 
 def element_query(osm_type: str, osm_id: int) -> str:
@@ -218,14 +245,24 @@ async def _coalesced(key: tuple, ttl_s: float, fetch: Callable[[], Awaitable[Any
 _DISK_NAME_RE = re.compile(r"^area_(-?\d+\.\d+)_(-?\d+\.\d+)_(\d+(?:\.\d+)?)\.json$")
 
 
-def _disk_path(settings: Settings, lat: float, lon: float, radius_m: float) -> Path | None:
+def _layer_dir(settings: Settings, layer: str = "buildings") -> Path | None:
     if not settings.buildings_disk_cache_dir:
         return None
-    return Path(settings.buildings_disk_cache_dir) / f"area_{lat:.5f}_{lon:.5f}_{radius_m:g}.json"
+    sub = LAYERS[layer][2]
+    return Path(settings.buildings_disk_cache_dir) / sub if sub else Path(settings.buildings_disk_cache_dir)
 
 
-def save_area_to_disk(settings: Settings, lat: float, lon: float, radius_m: float, value: dict[str, Any]) -> None:
-    path = _disk_path(settings, lat, lon, radius_m)
+def _disk_path(settings: Settings, lat: float, lon: float, radius_m: float,
+               layer: str = "buildings") -> Path | None:
+    folder = _layer_dir(settings, layer)
+    if folder is None:
+        return None
+    return folder / f"area_{lat:.5f}_{lon:.5f}_{radius_m:g}.json"
+
+
+def save_area_to_disk(settings: Settings, lat: float, lon: float, radius_m: float, value: dict[str, Any],
+                      layer: str = "buildings") -> None:
+    path = _disk_path(settings, lat, lon, radius_m, layer)
     if path is None:
         return
     try:
@@ -238,11 +275,12 @@ def save_area_to_disk(settings: Settings, lat: float, lon: float, radius_m: floa
         logger.warning("Could not write building cache %s: %s", path, exc)
 
 
-def _find_on_disk(settings: Settings, latitude: float, longitude: float, radius_m: float):
+def _find_on_disk(settings: Settings, latitude: float, longitude: float, radius_m: float,
+                  layer: str = "buildings"):
     """Smallest valid disk circle covering the requested circle -> (lat, lon, radius, value) or None."""
-    if not settings.buildings_disk_cache_dir:
+    folder = _layer_dir(settings, layer)
+    if folder is None:
         return None
-    folder = Path(settings.buildings_disk_cache_dir)
     try:
         names = os.listdir(folder)
     except OSError:
@@ -276,37 +314,38 @@ def _remember(settings: Settings, lat: float, lon: float, radius_m: float, key: 
 
 
 async def fetch_area(client: httpx.AsyncClient, settings: Settings, latitude: float, longitude: float,
-                     radius_m: float) -> dict[str, Any]:
-    """All building/building:part elements around a point.
+                     radius_m: float, layer: str = "buildings") -> dict[str, Any]:
+    """All building/building:part elements (layer="buildings") or green areas (layer="green") around a point.
 
     Order: memory (any cached circle covering the request) -> disk (persistent, e.g. pre-loaded pilot
     area) -> Overpass. Successful Overpass results are written to memory and disk.
     """
+    query_fn, prefix, _ = LAYERS[layer]
     for lat, lon, fetched_r, key in reversed(_region_index):
-        if haversine_m(latitude, longitude, lat, lon) + radius_m <= fetched_r:
+        if key[0] == prefix and haversine_m(latitude, longitude, lat, lon) + radius_m <= fetched_r:
             cached = cache.get(key)
             if cached is not None:
                 return {**cached, "from_cache": True, "cache_layer": "memory",
                         "fetched_center": [lat, lon], "fetched_radius_m": fetched_r}
 
-    disk = await asyncio.to_thread(_find_on_disk, settings, latitude, longitude, radius_m)
+    disk = await asyncio.to_thread(_find_on_disk, settings, latitude, longitude, radius_m, layer)
     if disk is not None:
         lat, lon, r, value = disk
-        _remember(settings, lat, lon, r, ("overpass-area", lat, lon, r), value)
+        _remember(settings, lat, lon, r, (prefix, lat, lon, r), value)
         return {**value, "from_cache": True, "cache_layer": "disk", "fetched_center": [lat, lon],
                 "fetched_radius_m": r}
 
     fetch_r = min(radius_m + FETCH_PADDING_M, settings.buildings_max_radius_m + FETCH_PADDING_M)
     lat_r, lon_r = round(latitude, 5), round(longitude, 5)
-    key = ("overpass-area", lat_r, lon_r, fetch_r)
+    key = (prefix, lat_r, lon_r, fetch_r)
     value, from_cache = await _coalesced(
         key, settings.buildings_cache_ttl_s,
-        lambda: run_query(client, settings, area_query(lat_r, lon_r, fetch_r)),
+        lambda: run_query(client, settings, query_fn(lat_r, lon_r, fetch_r)),
     )
     if not from_cache:
         _region_index.append((lat_r, lon_r, fetch_r, key))
         del _region_index[:-_REGION_INDEX_MAX]
-        await asyncio.to_thread(save_area_to_disk, settings, lat_r, lon_r, fetch_r, value)
+        await asyncio.to_thread(save_area_to_disk, settings, lat_r, lon_r, fetch_r, value, layer)
     return {**value, "from_cache": from_cache, "cache_layer": "memory" if from_cache else None,
             "fetched_center": [lat_r, lon_r], "fetched_radius_m": fetch_r}
 

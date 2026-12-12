@@ -865,6 +865,81 @@ class ShadowResponse(BaseModel):
     details: ShadowDetails
 
 
+# --------------------------------------------------------------------------- /api/land-use
+
+
+class LandUseError(BaseModel):
+    code: str
+    message: str
+    source: str | None = None
+
+
+class LandUseCategory(BaseModel):
+    area_m2: float
+    ratio: float
+    feature_count: int
+    counted_in_green_total: bool
+
+
+class GreenSpaces(BaseModel):
+    """Frontend summary fields are flat; null when status = unavailable (never zero for a failure)."""
+
+    model_config = {"extra": "allow"}
+
+    status: Literal["ok", "partial", "unavailable"]
+    error: LandUseError | None = None
+    analysis_radius_m: float | None = None
+    analysis_area_m2: float | None = None
+    green_area_m2: float | None = None
+    green_ratio: float | None = None
+    green_ratio_percent: float | None = None
+    park_area_m2: float | None = None
+    forest_area_m2: float | None = None
+    meadow_and_other_green_m2: float | None = None
+    green_feature_count: int | None = None
+    nearest_green_distance_m: float | None = None
+    nearest_park_distance_m: float | None = None
+    nearest_search_radius_m: float | None = None
+    categories: dict[str, LandUseCategory] | None = None
+    category_overlap_m2: float | None = None
+
+
+class UrbanDensity(BaseModel):
+    model_config = {"extra": "allow"}
+
+    status: Literal["ok", "partial", "unavailable"]
+    error: LandUseError | None = None
+    analysis_radius_m: float | None = None
+    building_count: int | None = None
+    built_up_area_m2: float | None = None
+    built_up_ratio: float | None = None
+    built_up_ratio_percent: float | None = None
+    buildings_per_ha: float | None = None
+    average_height_m: float | None = None
+    average_height_osm_only_m: float | None = None
+    average_levels: float | None = None
+    height_distribution: dict[str, int] | None = None
+    classification: Literal["urban", "suburban", "rural"] | None = None
+    area_context_150m: dict[str, Any] | None = None
+
+
+class LandUseDetails(BaseModel):
+    data_quality: dict[str, Any]
+    units: dict[str, str]
+    field_sources: dict[str, str]
+    method: str
+    notes: list[str]
+    attribution: list[str]
+
+
+class LandUseResponse(BaseModel):
+    meta: Meta
+    location: Location
+    green_spaces: GreenSpaces
+    urban_density: UrbanDensity
+    details: LandUseDetails
+
+
 class HealthResponse(BaseModel):
     meta: Meta
     status: Literal["ok"]

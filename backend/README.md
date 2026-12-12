@@ -38,6 +38,8 @@ py -3 -m venv .venv            # veya: python3.15 -m venv .venv
 | | `&radius_m=10..500` (varsayılan 150) `&include_geometry=true\|false` `&limit=1..500` (varsayılan 200) | Arama yarıçapı, geometrilerin dahil edilmesi, `nearby_buildings` üst sınırı |
 | | `&osm_type=way\|relation&osm_id=..` | Haritadan gelen OSM kimliğiyle bina seçimi (nokta-çokgen testi yerine) |
 | | `&floor_height_m=2..6` | Kat başına yükseklik varsayımı (varsayılan 3 m, yalnız tahminlerde kullanılır) |
+| GET | `/api/land-use?latitude=..&longitude=..` | OSM'de kayıtlı yeşil alanlar (park, bahçe, orman, çayır, çalılık; rekreasyon ve tarım ayrı) ve yapılaşma yoğunluğu |
+| | `&radius_m=100..500` (varsayılan 500) `&include_geometry=false` | Analiz yarıçapı; `true` ile çembere kırpılmış yeşil alan GeoJSON'u |
 | GET | `/api/shadow?latitude=..&longitude=..` | Tahmini bina gölgesi (simülasyon): anlık durum, günlük güneş/gölge süreleri ve aralıkları, 15 dk zaman serisi |
 | | `&radius_m=50..500` (varsayılan 300) `&date=YYYY-MM-DD` `&datetime=ISO` `&analysis_height_m=0..500` | Bina yarıçapı, gün (Europe/Istanbul), anlık an (ofsetsiz = yerel saat), analiz yüksekliği |
 | GET | `/api/location?latitude=..&longitude=..` | İl, ilçe, mahalle, yol, bina adı (varsa) — Nominatim; rakım — Copernicus DEM GLO-90 |
@@ -149,6 +151,18 @@ $env:ECOTWIN_CORS_ORIGINS = "http://localhost:5173"
     (ticari olmayan) ve otomatik sorgu API'si yok; Overture Maps ODbL ama yalnızca S3/Azure GeoParquet, Türkiye için
     yükseklik kaynağı doğrulanamadı. Entegre edilmedi; bilinmeyen yükseklik `null` kalır.
   - Atıf: "© OpenStreetMap contributors" (ODbL 1.0).
+- `/api/land-use`:
+  - `green_ratio`, OSM'de kayıtlı yeşil alan çokgenlerinin çember içindeki kapsama oranıdır; uydu/NDVI bitki örtüsü
+    ölçümü değildir. Geometriler çembere kırpılır, örtüşmeler birleştirilir (aynı alan iki kez sayılmaz, oran ≤ 1).
+    Kategori alanlarının toplamı örtüşme kadar (`category_overlap_m2`) toplamı aşabilir.
+  - `recreation_ground` ve tarım alanları (`farmland`, `orchard`, `vineyard`, sera, fidanlık) ayrı kategoridir, yeşil
+    toplama girmez. Tekil ağaç noktaları kullanılmaz.
+  - Yapılaşma: kesişen OSM binaları; taban alanları birleştirilip kırpılır. `average_height_m` kayıtlı + tahmini
+    yükseklikleri karıştırır (`height_distribution`, `average_height_osm_only_m`). `classification` analiz yarıçapına,
+    `area_context_150m` yükseklik tahmininde kullanılan 150 m bağlamına aittir.
+  - Yeşil alan ve bina sorguları ayrı önbelleklenir (`.cache/overpass/green/` ve `.cache/overpass/`). Biri başarısız
+    olursa diğeri döner; başarısız blok `status: "unavailable"` ve `null` değerlerle gelir (sıfır gösterilmez).
+  - Karabük yeşil alan ön yükleme: `.venv\Scripts\python.exe scripts\preload_buildings.py --layer green`
 - `/api/shadow` (geometrik gölge simülasyonu, `meta.is_simulated = true`):
   - Güneş yönü NOAA hesabından; noktadan güneşe doğru yerel metrik projeksiyonda bir ışın çizilir. Işın bir
     binanın gerçek taban çokgenine (Shapely) bina tepesinin altında girerse güneş engellenir:
