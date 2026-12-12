@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import maplibregl from 'maplibre-gl';
+import { Map, NavigationControl } from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import {
   FALLBACK_BUILDINGS_GEOJSON,
@@ -44,6 +44,7 @@ export function CityMap3D({
   const [showWind, setShowWind] = useState(true);
   const [simulationMode, setSimulationMode] = useState(Boolean(isSimulated));
   const [interventionFilter, setInterventionFilter] = useState('all');
+  const [mapError, setMapError] = useState(null);
 
   useEffect(() => {
     if (typeof isSimulated === 'boolean') {
@@ -66,20 +67,32 @@ export function CityMap3D({
 
     const initialZones = simulationMode ? simulatedZonesGeoJson : zonesGeoJson;
 
-    const map = new maplibregl.Map({
-      container: mapContainerRef.current,
-      style: 'https://tiles.openfreemap.org/styles/liberty',
-      center: initialCenter,
-      zoom: initialZoom,
-      pitch: 55,
-      bearing: -18,
-      antialias: true,
+    let map;
+    try {
+      map = new Map({
+        container: mapContainerRef.current,
+        style: 'https://tiles.openfreemap.org/styles/liberty',
+        center: initialCenter,
+        zoom: initialZoom,
+        pitch: 55,
+        bearing: -18,
+        antialias: true,
+      });
+    } catch (err) {
+      setMapError(err?.message || 'WebGL / Harita başlatılamadı.');
+      return;
+    }
+
+    map.addControl(new NavigationControl(), 'top-right');
+
+    map.on('error', (e) => {
+      const msg = e?.error?.message;
+      if (msg) setMapError(msg);
     });
 
-    map.addControl(new maplibregl.NavigationControl(), 'top-right');
-
     map.on('load', () => {
-      // 1. Çevresel veri ve rüzgâr koridoru katmanları
+      setMapError(null);
+
       registerEnvironmentLayers(
         map,
         initialZones,
@@ -87,7 +100,6 @@ export function CityMap3D({
         activeEnvMetric
       );
 
-      // 2. Mahalle/Bölge sınır çizgisi
       map.addLayer({
         id: 'ecotwin-zones-outline',
         type: 'line',
@@ -98,7 +110,6 @@ export function CityMap3D({
         },
       });
 
-      // 3. 3D Bina ekstrüzyon katmanı
       registerBuildingLayer(map, buildingsGeoJson, (buildingData) => {
         setSelectedBuildingId(buildingData.id);
         if (onSelectBuilding) {
@@ -106,7 +117,6 @@ export function CityMap3D({
         }
       });
 
-      // 4. 3D Müdahale simülasyon katmanları (Güneş paneli, yeşil çatı, ağaçlandırma)
       registerInterventionLayers(
         map,
         interventionsGeoJson,
@@ -259,17 +269,57 @@ export function CityMap3D({
     (simulationMode && interventionsGeoJson?.meta?.is_mock);
 
   return (
-    <div className="relative w-full h-full min-h-[500px] rounded-xl overflow-hidden border border-slate-700">
-      <div ref={mapContainerRef} className="w-full h-full" />
+    <div
+      style={{ position: 'relative', width: '100%', height: '100%', minHeight: '520px' }}
+      className="relative w-full h-full min-h-[500px] rounded-xl overflow-hidden border border-slate-700"
+    >
+      <div
+        ref={mapContainerRef}
+        style={{ width: '100%', height: '100%', minHeight: '520px' }}
+        className="w-full h-full"
+      />
 
       {/* Harita Üstü Çevresel ve Simülasyon Kontrol Çubuğu */}
-      <div className="absolute top-3 left-3 z-10 flex flex-col gap-2 max-w-[calc(100%-60px)]">
-        <div className="flex flex-wrap items-center gap-1.5 bg-slate-900/90 backdrop-blur-sm p-2 rounded-lg border border-slate-700">
+      <div
+        style={{
+          position: 'absolute',
+          top: '12px',
+          left: '12px',
+          zIndex: 10,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '8px',
+          maxWidth: 'calc(100% - 60px)',
+        }}
+        className="absolute top-3 left-3 z-10 flex flex-col gap-2 max-w-[calc(100%-60px)]"
+      >
+        <div
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            gap: '6px',
+            background: 'rgba(15, 23, 42, 0.9)',
+            padding: '8px',
+            borderRadius: '8px',
+            border: '1px solid #334155',
+          }}
+          className="flex flex-wrap items-center gap-1.5 bg-slate-900/90 backdrop-blur-sm p-2 rounded-lg border border-slate-700"
+        >
           {ENVIRONMENT_LAYER_OPTIONS.map((option) => (
             <button
               key={option.id}
               type="button"
               onClick={() => setActiveEnvMetric(option.id)}
+              style={{
+                padding: '4px 10px',
+                fontSize: '12px',
+                borderRadius: '6px',
+                border: 'none',
+                cursor: 'pointer',
+                background: activeEnvMetric === option.id ? '#059669' : '#1e293b',
+                color: '#f8fafc',
+              }}
               className={`px-2.5 py-1 text-xs font-medium rounded transition-colors ${
                 activeEnvMetric === option.id
                   ? 'bg-emerald-600 text-white'
@@ -283,6 +333,15 @@ export function CityMap3D({
           <button
             type="button"
             onClick={() => setShowWind((prev) => !prev)}
+            style={{
+              padding: '4px 10px',
+              fontSize: '12px',
+              borderRadius: '6px',
+              cursor: 'pointer',
+              background: showWind ? '#0c4a6e' : '#1e293b',
+              color: showWind ? '#bae6fd' : '#94a3b8',
+              border: '1px solid #0284c7',
+            }}
             className={`px-2.5 py-1 text-xs font-medium rounded border transition-colors ${
               showWind
                 ? 'bg-sky-900/80 text-sky-200 border-sky-600'
@@ -295,6 +354,16 @@ export function CityMap3D({
           <button
             type="button"
             onClick={handleToggleSimulation}
+            style={{
+              padding: '4px 10px',
+              fontSize: '12px',
+              fontWeight: 600,
+              borderRadius: '6px',
+              cursor: 'pointer',
+              background: simulationMode ? '#4f46e5' : '#1e293b',
+              color: '#ffffff',
+              border: '1px solid #6366f1',
+            }}
             className={`px-2.5 py-1 text-xs font-semibold rounded border transition-colors ${
               simulationMode
                 ? 'bg-indigo-600 text-white border-indigo-400'
@@ -305,14 +374,35 @@ export function CityMap3D({
           </button>
         </div>
 
-        {/* Simülasyon Modu Aktifken Müdahale Filtreleri */}
         {simulationMode && (
-          <div className="flex flex-wrap items-center gap-1.5 bg-slate-900/90 backdrop-blur-sm px-2 py-1.5 rounded-lg border border-indigo-700/70 w-fit">
+          <div
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              gap: '6px',
+              background: 'rgba(15, 23, 42, 0.9)',
+              padding: '6px 8px',
+              borderRadius: '8px',
+              border: '1px solid rgba(67, 56, 202, 0.7)',
+              width: 'fit-content',
+            }}
+            className="flex flex-wrap items-center gap-1.5 bg-slate-900/90 backdrop-blur-sm px-2 py-1.5 rounded-lg border border-indigo-700/70 w-fit"
+          >
             {INTERVENTION_FILTER_OPTIONS.map((item) => (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => setInterventionFilter(item.id)}
+                style={{
+                  padding: '3px 8px',
+                  fontSize: '12px',
+                  borderRadius: '6px',
+                  border: 'none',
+                  cursor: 'pointer',
+                  background: interventionFilter === item.id ? '#4f46e5' : '#1e293b',
+                  color: '#f8fafc',
+                }}
                 className={`px-2 py-0.5 text-xs rounded transition-colors ${
                   interventionFilter === item.id
                     ? 'bg-indigo-600 text-white'
@@ -326,15 +416,62 @@ export function CityMap3D({
         )}
       </div>
 
-      {/* Alt Bilgi ve Veri Etiketleri (Sözleşme Bölüm 5.1 & 10.4) */}
-      <div className="absolute bottom-3 left-3 z-10 flex flex-wrap items-center gap-2">
+      {/* Alt Bilgi ve Veri Etiketleri */}
+      <div
+        style={{
+          position: 'absolute',
+          bottom: '12px',
+          left: '12px',
+          zIndex: 10,
+          display: 'flex',
+          flexWrap: 'wrap',
+          alignItems: 'center',
+          gap: '8px',
+        }}
+        className="absolute bottom-3 left-3 z-10 flex flex-wrap items-center gap-2"
+      >
+        {mapError && (
+          <span
+            style={{
+              background: 'rgba(127, 29, 29, 0.95)',
+              color: '#fecaca',
+              fontSize: '12px',
+              padding: '4px 10px',
+              borderRadius: '6px',
+              border: '1px solid #ef4444',
+            }}
+            className="bg-red-950/95 text-red-200 text-xs px-2.5 py-1 rounded border border-red-500"
+          >
+            Harita Uyarısı: {mapError}
+          </span>
+        )}
         {simulationMode && (
-          <span className="bg-indigo-950/90 text-indigo-200 text-xs px-2.5 py-1 rounded border border-indigo-600">
+          <span
+            style={{
+              background: 'rgba(30, 27, 75, 0.9)',
+              color: '#c7d2fe',
+              fontSize: '12px',
+              padding: '4px 10px',
+              borderRadius: '6px',
+              border: '1px solid #4f46e5',
+            }}
+            className="bg-indigo-950/90 text-indigo-200 text-xs px-2.5 py-1 rounded border border-indigo-600"
+          >
             Simülasyon Projeksiyonu (is_simulated: true)
           </span>
         )}
         {isMockActive && (
-          <span className="bg-amber-950/90 text-amber-200 text-xs px-2.5 py-1 rounded border border-amber-700">
+          <span
+            style={{
+              background: 'rgba(69, 26, 3, 0.9)',
+              color: '#fde68a',
+              fontSize: '12px',
+              padding: '4px 10px',
+              borderRadius: '6px',
+              border: '1px solid #b45309',
+            }}
+            className="bg-amber-950/90 text-amber-200 text-xs px-2.5 py-1 rounded border border-amber-700"
+          >
             Mock Veri Aktif (SampleData)
           </span>
         )}
