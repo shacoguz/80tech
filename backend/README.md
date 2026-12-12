@@ -38,6 +38,8 @@ py -3 -m venv .venv            # veya: python3.15 -m venv .venv
 | | `&radius_m=10..500` (varsayılan 150) `&include_geometry=true\|false` `&limit=1..500` (varsayılan 200) | Arama yarıçapı, geometrilerin dahil edilmesi, `nearby_buildings` üst sınırı |
 | | `&osm_type=way\|relation&osm_id=..` | Haritadan gelen OSM kimliğiyle bina seçimi (nokta-çokgen testi yerine) |
 | | `&floor_height_m=2..6` | Kat başına yükseklik varsayımı (varsayılan 3 m, yalnız tahminlerde kullanılır) |
+| GET | `/api/shadow?latitude=..&longitude=..` | Tahmini bina gölgesi (simülasyon): anlık durum, günlük güneş/gölge süreleri ve aralıkları, 15 dk zaman serisi |
+| | `&radius_m=50..500` (varsayılan 300) `&date=YYYY-MM-DD` `&datetime=ISO` `&analysis_height_m=0..500` | Bina yarıçapı, gün (Europe/Istanbul), anlık an (ofsetsiz = yerel saat), analiz yüksekliği |
 | GET | `/api/location?latitude=..&longitude=..` | İl, ilçe, mahalle, yol, bina adı (varsa) — Nominatim; rakım — Copernicus DEM GLO-90 |
 
 `/api/environment` içindeki `aqi`, `pm25`, `pm10`, `no2` alanları da CAMS modelinden dolar;
@@ -147,4 +149,20 @@ $env:ECOTWIN_CORS_ORIGINS = "http://localhost:5173"
     (ticari olmayan) ve otomatik sorgu API'si yok; Overture Maps ODbL ama yalnızca S3/Azure GeoParquet, Türkiye için
     yükseklik kaynağı doğrulanamadı. Entegre edilmedi; bilinmeyen yükseklik `null` kalır.
   - Atıf: "© OpenStreetMap contributors" (ODbL 1.0).
+- `/api/shadow` (geometrik gölge simülasyonu, `meta.is_simulated = true`):
+  - Güneş yönü NOAA hesabından; noktadan güneşe doğru yerel metrik projeksiyonda bir ışın çizilir. Işın bir
+    binanın gerçek taban çokgenine (Shapely) bina tepesinin altında girerse güneş engellenir:
+    `z0 + d·tan(yükseklik) < bina yüksekliği`. Gölge uzunluğu `(H − z0) / tan(yükseklik)`, yönü `azimut + 180°`.
+  - Bina yüksekliği: `height_m`, yoksa `estimated_height_m`; her engelleyen binada `height_reliability`
+    (`recorded`, `from_recorded_levels`, `estimated_from_neighbours`, `scenario_assumption`).
+  - Analiz noktası: bina dışı → yer (0 m); bina içi → o binanın çatı seviyesi, bina kendisi engel sayılmaz;
+    `analysis_height_m` ile değiştirilebilir (çatı altında kalırsa `inside_building_volume: true`, dış mekân değildir).
+  - Günlük: yerel gün, 15 dk adım (96 adım), aynı bina verisiyle; `sun_access_h + building_shade_h = sampled_daylight_h`.
+    Gün doğumu/batımı astronomiktir (−0,833°). Gece bina gölgesi sayılmaz (`is_shaded: null`).
+  - `sun_access_h` yalnızca bina geometrisine dayanır; `/api/solar` içindeki bulutluluğa bağlı güneşlenme süresi
+    değildir. Işınım değerleri değiştirilmez; gölgede de dağınık ışınım vardır.
+  - Modellenmeyenler: ağaçlar, arazi eğimi, gerçek çatı biçimi, balkonlar, yarıçap dışındaki binalar
+    (düşük güneşte `ray_exceeds_radius`). Kayıtlı bina yoksa `result_status = no_recorded_buildings` (engel yok
+    anlamına gelmez). Overpass başarısızsa hata döner, "gölge yok" denmez.
+  - Saat: Europe/Istanbul; IANA veritabanı yoksa sabit UTC+3 (Türkiye 2016'dan beri kalıcı UTC+3). UTC de verilir.
 - Open-Meteo verisi CC BY 4.0 lisanslıdır; ücretsiz katman ticari olmayan kullanım içindir (10.000 çağrı/gün).

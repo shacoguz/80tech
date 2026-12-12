@@ -737,6 +737,134 @@ class BuildingsResponse(BaseModel):
     details: BuildingsDetails
 
 
+# --------------------------------------------------------------------------- /api/shadow
+
+
+class ShadowBlocker(BaseModel):
+    osm_type: str
+    osm_id: int
+    height_m: float = Field(..., description="Height used: height_m, else estimated_height_m")
+    height_source: str
+    height_reliability: Literal["recorded", "from_recorded_levels", "estimated_from_neighbours",
+                                "scenario_assumption", "unknown"]
+    is_estimated: bool
+    distance_m: float = Field(..., description="Along the sun ray from the analysis point to the footprint")
+    shadow_length_m: float = Field(..., description="(height - analysis height) / tan(sun elevation)")
+
+
+class ShadowInstant(BaseModel):
+    time_utc: str
+    time_local: str
+    sun_elevation_deg: float
+    sun_azimuth_deg: float
+    shadow_direction_deg: float | None = Field(None, description="Sun azimuth + 180°")
+    is_day: bool
+    is_shaded: bool | None = Field(None, description="null at night (night is not building shade)")
+    blocking: list[ShadowBlocker]
+    ray_exceeds_radius: bool = Field(
+        ..., description="Low sun: buildings beyond radius_m could also shade the point (not modelled)")
+
+
+class ShadowInterval(BaseModel):
+    state: Literal["sun", "shade", "night"]
+    start_local: str
+    end_local: str
+    start_utc: str
+    end_utc: str
+    duration_h: float
+
+
+class ShadingBuilding(BaseModel):
+    osm_type: str
+    osm_id: int
+    height_m: float
+    height_source: str
+    height_reliability: str
+    is_estimated: bool
+    shaded_h: float
+
+
+class ShadowDaily(BaseModel):
+    date_local: str
+    timezone: str
+    step_minutes: int
+    sunrise_local: str | None = None
+    sunset_local: str | None = None
+    sunrise_utc: str | None = None
+    sunset_utc: str | None = None
+    astronomical_daylight_h: float | None = None
+    sampled_daylight_h: float
+    sun_access_h: float = Field(..., description="Daytime steps not blocked by modelled buildings (geometry only)")
+    building_shade_h: float
+    shade_ratio: float | None = None
+    shade_h_only_estimated_heights: float = Field(
+        ..., description="Shade hours caused only by buildings with estimated/assumed heights")
+    steps_ray_exceeds_radius: int
+    intervals: list[ShadowInterval]
+    shading_buildings: list[ShadingBuilding]
+
+
+class ShadowStep(BaseModel):
+    time_local: str
+    time_utc: str
+    sun_elevation_deg: float
+    sun_azimuth_deg: float
+    is_day: bool
+    is_shaded: bool | None = None
+    state: Literal["sun", "shade", "night"]
+    blocking_osm_ids: list[int]
+    ray_exceeds_radius: bool
+
+
+class ShadowResult(BaseModel):
+    instant: ShadowInstant
+    daily: ShadowDaily
+    timeline: list[ShadowStep]
+
+
+class AnalysisPoint(BaseModel):
+    latitude: float
+    longitude: float
+    analysis_height_m: float
+    height_basis: Literal["ground", "roof_of_selected_building", "user_input"]
+    selection_status: str
+    selected_building: dict[str, Any] | None = None
+    inside_building_volume: bool = Field(
+        ..., description="Point lies inside a building below its roof: not outdoor sunlight")
+    excluded_self_building: bool
+
+
+class ShadowDataQuality(BaseModel):
+    radius_m: float
+    buildings_analyzed: int
+    heights_recorded: int
+    heights_from_recorded_levels: int
+    heights_estimated_from_neighbours: int
+    heights_scenario_assumption: int
+    buildings_excluded: int
+    invalid_geometries: int
+    overpass_status: str
+    cache_layer: str | None = None
+    from_cache: bool
+    result_status: Literal["ok", "no_recorded_buildings", "partial_building_data"]
+
+
+class ShadowDetails(BaseModel):
+    data_quality: ShadowDataQuality
+    method: str
+    field_sources: dict[str, str]
+    notes: list[str]
+    attribution: list[str]
+
+
+class ShadowResponse(BaseModel):
+    meta: Meta
+    location: Location
+    analysis_point: AnalysisPoint
+    shadow: ShadowResult
+    details: ShadowDetails
+
+
 class HealthResponse(BaseModel):
     meta: Meta
     status: Literal["ok"]
