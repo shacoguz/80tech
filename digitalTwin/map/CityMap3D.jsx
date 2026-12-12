@@ -390,10 +390,11 @@ export function CityMap3D({
   const mapContainerRef = useRef(null);
   const mapRef = useRef(null);
   const showWindFlowRef = useRef(true);
+  const simulationModeRef = useRef(Boolean(isSimulated));
 
-  const [selectedZoneId, setSelectedZoneId] = useState(null);
   const [selectedBuildingId, setSelectedBuildingId] = useState(null);
-  const [inspectedTelemetry, setInspectedTelemetry] = useState(null);
+  const [selectedCoordinate, setSelectedCoordinate] = useState(null);
+  const [copiedCoord, setCopiedCoord] = useState(false);
 
   // Üst Kontrol Çubuğu 4 Ana Aç/Kapa Katmanı
   const [showWindFlow, setShowWindFlow] = useState(true);
@@ -514,10 +515,45 @@ export function CityMap3D({
   }, [showWindFlow]);
 
   useEffect(() => {
+    simulationModeRef.current = simulationMode;
+  }, [simulationMode]);
+
+  useEffect(() => {
     if (typeof isSimulated === 'boolean') {
       setSimulationMode(isSimulated);
     }
   }, [isSimulated]);
+
+  // Haritada seçilen koordinat noktasını pin katmanında göster
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !map.isStyleLoaded()) return;
+
+    const pinSource = map.getSource('ecotwin-selected-point');
+    if (!pinSource) return;
+
+    if (!selectedCoordinate) {
+      pinSource.setData({ type: 'FeatureCollection', features: [] });
+      return;
+    }
+
+    pinSource.setData({
+      type: 'FeatureCollection',
+      features: [
+        {
+          type: 'Feature',
+          properties: {
+            latitude: selectedCoordinate.latitude,
+            longitude: selectedCoordinate.longitude,
+          },
+          geometry: {
+            type: 'Point',
+            coordinates: [selectedCoordinate.longitude, selectedCoordinate.latitude],
+          },
+        },
+      ],
+    });
+  }, [selectedCoordinate]);
 
   // Gece / Gündüz Görünümü ve Güneş Işıkları 3D Aydınlatma Senkronizasyonu
   useEffect(() => {
@@ -572,6 +608,7 @@ export function CityMap3D({
     });
   };
 
+  // Sağ üstteki küçük dünya logosuna basınca 3D Dünya Küresi görünümüne geçer
   const handleFlyToGlobe = () => {
     if (!mapRef.current) return;
     try {
@@ -586,15 +623,21 @@ export function CityMap3D({
     });
   };
 
-  const handleFlyToKarabuk = () => {
-    if (!mapRef.current) return;
-    mapRef.current.flyTo({
-      center: [32.6380, 41.2065],
-      zoom: 15.8,
-      pitch: 54,
-      bearing: -22,
-      duration: 1600,
-    });
+  const handleCopyCoordinate = () => {
+    if (!selectedCoordinate) return;
+    const outputJson = JSON.stringify(
+      {
+        latitude: selectedCoordinate.latitude,
+        longitude: selectedCoordinate.longitude,
+      },
+      null,
+      2
+    );
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(outputJson).catch(() => {});
+    }
+    setCopiedCoord(true);
+    setTimeout(() => setCopiedCoord(false), 1800);
   };
 
   useEffect(() => {
@@ -706,6 +749,43 @@ export function CityMap3D({
         }
       );
 
+      // Kullanıcının tıkladığı koordinatı haritada gösteren işaretçi katmanı
+      if (!map.getSource('ecotwin-selected-point')) {
+        map.addSource('ecotwin-selected-point', {
+          type: 'geojson',
+          data: { type: 'FeatureCollection', features: [] },
+        });
+      }
+
+      if (!map.getLayer('ecotwin-selected-point-ring')) {
+        map.addLayer({
+          id: 'ecotwin-selected-point-ring',
+          type: 'circle',
+          source: 'ecotwin-selected-point',
+          paint: {
+            'circle-radius': 15,
+            'circle-color': '#38bdf8',
+            'circle-opacity': 0.32,
+            'circle-stroke-width': 2,
+            'circle-stroke-color': '#38bdf8',
+          },
+        });
+      }
+
+      if (!map.getLayer('ecotwin-selected-point-core')) {
+        map.addLayer({
+          id: 'ecotwin-selected-point-core',
+          type: 'circle',
+          source: 'ecotwin-selected-point',
+          paint: {
+            'circle-radius': 6,
+            'circle-color': '#0ea5e9',
+            'circle-stroke-width': 2.5,
+            'circle-stroke-color': '#ffffff',
+          },
+        });
+      }
+
       // Rüzgâr akışı ileri yönlü animasyon döngüsü
       const animateWindStream = (timestamp) => {
         if (timestamp - lastTick > 140) {
@@ -725,82 +805,21 @@ export function CityMap3D({
       };
       animationFrameId = requestAnimationFrame(animateWindStream);
 
-      const interactiveLayers = [
-        ...OSM_BUILDING_INTERACTIVE_LAYERS,
-        'ecotwin-pollution-points',
-        'ecotwin-wind-lines',
-        'ecotwin-solar-beams',
-      ];
+      map.getCanvas().style.cursor = 'crosshair';
 
-      interactiveLayers.forEach((layerId) => {
-        map.on('mouseenter', layerId, () => {
-          map.getCanvas().style.cursor = 'pointer';
-        });
-        map.on('mouseleave', layerId, () => {
-          map.getCanvas().style.cursor = '';
-        });
-      });
-
+      // Haritada herhangi bir noktaya tıklandığında o noktanın gerçek koordinatını çıktı olarak üretir
       map.on('click', (e) => {
-        // 1. Hava Kirliliği İstasyonu / Rüzgâr / Güneş Işını Telemetri Kontrolü
-        const envSensorHits = map.queryRenderedFeatures(e.point, {
-          layers: [
-            'ecotwin-pollution-points',
-            'ecotwin-wind-lines',
-            'ecotwin-solar-beams',
-          ].filter((id) => map.getLayer(id)),
-        });
-
-        if (envSensorHits.length > 0) {
-          const hit = envSensorHits[0];
-          const props = hit.properties || {};
-          const telemetryData = {
-            id: props.id,
-            name: props.name || 'Karabük Çevre Ölçüm Noktası',
-            layer_type: hit.layer?.id,
-            aqi: props.aqi != null ? Number(props.aqi) : null,
-            pm25: props.pm25 != null ? Number(props.pm25) : null,
-            pm10: props.pm10 != null ? Number(props.pm10) : null,
-            no2: props.no2 != null ? Number(props.no2) : null,
-            wind_speed_ms:
-              props.wind_speed_ms != null ? Number(props.wind_speed_ms) : null,
-            wind_direction_deg:
-              props.wind_direction_deg != null
-                ? Number(props.wind_direction_deg)
-                : null,
-            solar_radiation_wm2:
-              props.solar_radiation_wm2 != null
-                ? Number(props.solar_radiation_wm2)
-                : null,
-            uv_index: props.uv_index != null ? Number(props.uv_index) : null,
-            source: props.source || 'Entegre Veri Kaynağı',
-            latitude: Number(props.latitude || e.lngLat.lat.toFixed(6)),
-            longitude: Number(props.longitude || e.lngLat.lng.toFixed(6)),
-          };
-          setInspectedTelemetry(telemetryData);
-          if (onSelectLocation) {
-            onSelectLocation({
-              ...telemetryData,
-              is_simulated: simulationMode,
-            });
-          }
-          return;
-        }
-
-        // 2. Pilot ve OSM Binaları
-        const pilotHits = map.queryRenderedFeatures(e.point, {
-          layers: ['ecotwin-buildings-3d'],
-        });
-        if (pilotHits.length > 0) return;
+        const latitude = Number(e.lngLat.lat.toFixed(6));
+        const longitude = Number(e.lngLat.lng.toFixed(6));
 
         const osmBuildingHits = map.queryRenderedFeatures(e.point, {
-          layers: OSM_BUILDING_INTERACTIVE_LAYERS,
+          layers: OSM_BUILDING_INTERACTIVE_LAYERS.filter((id) => map.getLayer(id)),
         });
+
+        let selectedTargetLabel = null;
         if (osmBuildingHits.length > 0) {
           const bFeature = osmBuildingHits[0];
           const bProps = bFeature.properties || {};
-          const lng = Number(e.lngLat.lng.toFixed(6));
-          const lat = Number(e.lngLat.lat.toFixed(6));
           const heightM = Number(bProps.render_height || 8);
           const ring =
             bFeature.geometry?.type === 'Polygon'
@@ -808,56 +827,50 @@ export function CityMap3D({
               : [];
           const estArea = estimatePolygonAreaM2(ring);
           const estCapacity = Math.round(estArea * 0.7 * 0.21);
+          selectedTargetLabel =
+            bProps.name ||
+            (heightM <= 11
+              ? 'Müstakil / Kiremit Çatılı Konut (3D)'
+              : heightM <= 24
+                ? 'Çok Katlı Apartman Bloğu (3D)'
+                : 'Cam Giydirme Yüksek Yapı (3D)');
 
           if (onSelectBuilding) {
             onSelectBuilding({
-              id: `osm-bldg-${bFeature.id || `${lng}-${lat}`}`,
-              name:
-                bProps.name ||
-                (heightM <= 11
-                  ? 'Müstakil / Kiremit Çatılı Konut (3D)'
-                  : heightM <= 24
-                    ? 'Çok Katlı Apartman Bloğu (3D)'
-                    : 'Cam Giydirme Yüksek Yapı (3D)'),
+              id: `osm-bldg-${bFeature.id || `${longitude}-${latitude}`}`,
+              name: selectedTargetLabel,
               height_m: heightM,
               rooftop_area_m2: estArea,
               solar_suitability_score: heightM <= 35 ? 86 : 74,
               estimated_capacity_kwp: estCapacity,
-              latitude: lat,
-              longitude: lng,
+              latitude,
+              longitude,
               is_mock: true,
             });
           }
-          return;
         }
 
-        // 3. Bölge Poligonu İnceleme
-        if (map.getLayer('ecotwin-env-fill')) {
-          const zoneHits = map.queryRenderedFeatures(e.point, {
-            layers: ['ecotwin-env-fill'],
-          });
-          const feature = zoneHits?.[0];
-          if (feature) {
-            const props = feature.properties;
-            setSelectedZoneId(props.id);
-            const locPayload = {
-              id: props.id,
-              name: props.name,
-              latitude: Number(props.latitude),
-              longitude: Number(props.longitude),
-              aqi: Number(props.aqi),
-              pm25: Number(props.pm25 || 28),
-              temperature_c: Number(props.temperature_c),
-              green_area_pct: Number(props.green_area_pct),
-              solar_radiation_wm2: Number(props.solar_radiation_wm2),
-              is_simulated: simulationMode,
-            };
-            setInspectedTelemetry(locPayload);
-            if (onSelectLocation) {
-              onSelectLocation(locPayload);
-            }
-          }
+        const coordinateOutput = {
+          latitude,
+          longitude,
+          coordinates: [longitude, latitude],
+          target_label: selectedTargetLabel,
+          is_simulated: simulationModeRef.current,
+          timestamp: new Date().toISOString(),
+        };
+
+        setSelectedCoordinate(coordinateOutput);
+        setCopiedCoord(false);
+
+        if (onSelectLocation) {
+          onSelectLocation(coordinateOutput);
         }
+
+        window.dispatchEvent(
+          new CustomEvent('ecotwin:coordinate-selected', {
+            detail: coordinateOutput,
+          })
+        );
       });
     });
 
@@ -949,18 +962,6 @@ export function CityMap3D({
 
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !map.getLayer('ecotwin-zones-outline')) return;
-
-    map.setPaintProperty('ecotwin-zones-outline', 'line-width', [
-      'case',
-      ['==', ['get', 'id'], selectedZoneId || ''],
-      4,
-      2,
-    ]);
-  }, [selectedZoneId]);
-
-  useEffect(() => {
-    const map = mapRef.current;
     if (!map || !map.getLayer('ecotwin-buildings-3d')) return;
 
     map.setPaintProperty(
@@ -997,6 +998,47 @@ export function CityMap3D({
         style={{ width: '100%', height: '100%', minHeight: '520px' }}
         className="w-full h-full"
       />
+
+      {/* Sağ Üst: Küçük 3D Dünya Küresi Butonu (Pusula/Zoom Kontrollerinin Altında) */}
+      <button
+        type="button"
+        onClick={handleFlyToGlobe}
+        title="Dünya Görünümü (3D Küre)"
+        aria-label="Dünya Görünümü"
+        style={{
+          position: 'absolute',
+          top: '106px',
+          right: '10px',
+          zIndex: 10,
+          width: '29px',
+          height: '29px',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          borderRadius: '4px',
+          background: '#ffffff',
+          color: '#0f172a',
+          border: 'none',
+          boxShadow: '0 0 0 2px rgba(0, 0, 0, 0.14)',
+          cursor: 'pointer',
+          padding: 0,
+        }}
+      >
+        <svg
+          width="17"
+          height="17"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          <circle cx="12" cy="12" r="10" />
+          <line x1="2" y1="12" x2="22" y2="12" />
+          <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
+        </svg>
+      </button>
 
       {/* Harita Üstü Tek Satır Kontrol Çubuğu */}
       <div
@@ -1119,42 +1161,6 @@ export function CityMap3D({
           >
             {simulationMode ? 'Mod: Simulated (Sonrası)' : 'Mod: Baseline (Mevcut)'}
           </button>
-
-          <span style={{ color: '#475569' }}>|</span>
-
-          <button
-            type="button"
-            onClick={handleFlyToGlobe}
-            style={{
-              padding: '5px 10px',
-              fontSize: '12px',
-              borderRadius: '6px',
-              border: '1px solid #3b82f6',
-              cursor: 'pointer',
-              background: '#172554',
-              color: '#bfdbfe',
-            }}
-            className="px-2.5 py-1 text-xs rounded border border-blue-500 bg-blue-950 text-blue-200"
-          >
-            Dünya Küresi (3D)
-          </button>
-
-          <button
-            type="button"
-            onClick={handleFlyToKarabuk}
-            style={{
-              padding: '5px 10px',
-              fontSize: '12px',
-              borderRadius: '6px',
-              border: '1px solid #10b981',
-              cursor: 'pointer',
-              background: '#064e3b',
-              color: '#a7f3d0',
-            }}
-            className="px-2.5 py-1 text-xs rounded border border-emerald-500 bg-emerald-950 text-emerald-200"
-          >
-            Karabük 3D Odak
-          </button>
         </div>
 
         {/* Simülasyon Modu Aktifken Müdahale Filtreleri */}
@@ -1200,43 +1206,39 @@ export function CityMap3D({
         )}
       </div>
 
-      {/* Sağ Alt: Tıklanan Hava Kirliliği / Rüzgâr / Güneş Noktası Canlı Veri Kartı */}
-      {inspectedTelemetry && (
+      {/* Sağ Alt: Kullanıcı Seçimli Canlı Koordinat Çıktısı */}
+      <div
+        style={{
+          position: 'absolute',
+          bottom: '44px',
+          right: '12px',
+          zIndex: 15,
+          width: '275px',
+          background: 'rgba(2, 6, 23, 0.94)',
+          border: '1px solid #38bdf8',
+          borderRadius: '10px',
+          padding: '11px',
+          color: '#f8fafc',
+          boxShadow: '0 10px 25px rgba(0,0,0,0.6)',
+        }}
+      >
         <div
           style={{
-            position: 'absolute',
-            bottom: '48px',
-            right: '12px',
-            zIndex: 15,
-            width: '275px',
-            background: 'rgba(2, 6, 23, 0.94)',
-            border: '1px solid #38bdf8',
-            borderRadius: '10px',
-            padding: '11px',
-            color: '#f8fafc',
-            boxShadow: '0 10px 25px rgba(0,0,0,0.6)',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '8px',
+            marginBottom: '6px',
           }}
         >
-          <div
-            style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'flex-start',
-              gap: '8px',
-              marginBottom: '6px',
-            }}
-          >
-            <div>
-              <div style={{ fontSize: '10px', color: '#38bdf8', fontWeight: 600 }}>
-                Entegre Çevre Verisi • {inspectedTelemetry.source || 'Harici Kaynak'}
-              </div>
-              <div style={{ fontSize: '13px', fontWeight: 700, marginTop: '2px' }}>
-                {inspectedTelemetry.name}
-              </div>
-            </div>
+          <div style={{ fontSize: '11px', color: '#38bdf8', fontWeight: 700 }}>
+            Seçilen Koordinat Çıktısı
+          </div>
+          {selectedCoordinate && (
             <button
               type="button"
-              onClick={() => setInspectedTelemetry(null)}
+              onClick={() => setSelectedCoordinate(null)}
+              title="Seçimi Temizle"
               style={{
                 background: '#1e293b',
                 color: '#94a3b8',
@@ -1244,43 +1246,78 @@ export function CityMap3D({
                 borderRadius: '4px',
                 padding: '2px 7px',
                 cursor: 'pointer',
-                fontSize: '12px',
+                fontSize: '11px',
               }}
             >
               ✕
             </button>
-          </div>
-
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '12px' }}>
-            {inspectedTelemetry.aqi != null && (
-              <div>
-                Hava Kirliliği (AQI):{' '}
-                <strong style={{ color: '#fca5a5' }}>{inspectedTelemetry.aqi}</strong>
-                {inspectedTelemetry.pm25 != null && ` • PM2.5: ${inspectedTelemetry.pm25} µg/m³`}
-              </div>
-            )}
-            {inspectedTelemetry.wind_speed_ms != null && (
-              <div>
-                Rüzgar Akışı:{' '}
-                <strong style={{ color: '#7dd3fc' }}>
-                  {inspectedTelemetry.wind_speed_ms} m/s
-                </strong>
-                {inspectedTelemetry.wind_direction_deg != null &&
-                  ` • Yön: ${inspectedTelemetry.wind_direction_deg}°`}
-              </div>
-            )}
-            {inspectedTelemetry.solar_radiation_wm2 != null && (
-              <div>
-                Güneş Işınımı:{' '}
-                <strong style={{ color: '#fde047' }}>
-                  {inspectedTelemetry.solar_radiation_wm2} W/m²
-                </strong>
-                {inspectedTelemetry.uv_index != null && ` • UV: ${inspectedTelemetry.uv_index}`}
-              </div>
-            )}
-          </div>
+          )}
         </div>
-      )}
+
+        {selectedCoordinate ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '12px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span style={{ color: '#94a3b8' }}>Enlem (lat):</span>
+              <strong style={{ color: '#f8fafc', fontFamily: 'monospace' }}>
+                {selectedCoordinate.latitude}
+              </strong>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span style={{ color: '#94a3b8' }}>Boylam (lng):</span>
+              <strong style={{ color: '#f8fafc', fontFamily: 'monospace' }}>
+                {selectedCoordinate.longitude}
+              </strong>
+            </div>
+            {selectedCoordinate.target_label && (
+              <div style={{ fontSize: '11px', color: '#cbd5e1' }}>
+                Yapı: {selectedCoordinate.target_label}
+              </div>
+            )}
+            <pre
+              style={{
+                margin: 0,
+                padding: '6px 8px',
+                borderRadius: '6px',
+                background: '#0f172a',
+                border: '1px solid #1e293b',
+                color: '#7dd3fc',
+                fontSize: '11px',
+                fontFamily: 'monospace',
+                overflowX: 'auto',
+              }}
+            >
+              {JSON.stringify(
+                {
+                  latitude: selectedCoordinate.latitude,
+                  longitude: selectedCoordinate.longitude,
+                },
+                null,
+                2
+              )}
+            </pre>
+            <button
+              type="button"
+              onClick={handleCopyCoordinate}
+              style={{
+                padding: '5px 8px',
+                fontSize: '11px',
+                fontWeight: 600,
+                borderRadius: '6px',
+                border: '1px solid #0284c7',
+                background: copiedCoord ? '#065f46' : '#0c4a6e',
+                color: '#e0f2fe',
+                cursor: 'pointer',
+              }}
+            >
+              {copiedCoord ? 'Koordinat Kopyalandı ✓' : 'Koordinatı Kopyala'}
+            </button>
+          </div>
+        ) : (
+          <div style={{ fontSize: '12px', color: '#94a3b8', lineHeight: 1.4 }}>
+            Koordinat almak için haritada herhangi bir noktaya tıklayın.
+          </div>
+        )}
+      </div>
 
       {/* Alt Bilgi ve Veri Entegrasyonu Etiketleri */}
       <div
