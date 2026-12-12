@@ -6,6 +6,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from normalizer import HEALTHY_BENCHMARKS, evaluate_metric_health, normalize_records
+
 DEFAULT_SYSTEM_LOSS_RATIO = 0.14  # Sözleşme Bölüm 10.3: ~%14 sistem kaybı
 DEFAULT_PANEL_EFFICIENCY = 0.20  # %20 tipik panel verimliliği (varsayım)
 DEFAULT_PEAK_SUN_FACTOR = 0.15  # 1000 W/m2 referansına göre kWp ölçek çarpanı
@@ -108,8 +110,8 @@ def _normalize_records(
     records: list[dict[str, Any]] | None,
 ) -> tuple[list[dict[str, Any]], bool]:
     if records and len(records) > 0:
-        return records, False
-    return MOCK_RECORDS, True
+        return normalize_records(records), False
+    return normalize_records(MOCK_RECORDS), True
 
 
 def calculate_eco_risk_dataframe(
@@ -122,10 +124,16 @@ def calculate_eco_risk_dataframe(
     for item in raw_records:
         loc = item.get("location", {})
         env = item.get("environment", {})
+        urb = item.get("urban_and_ecology", {})
+        carb = item.get("climate_and_carbon", {})
 
         aqi = _safe_float(env.get("aqi"), 50.0)
         pm25 = _safe_float(env.get("pm25"), 15.0)
+        pm10 = _safe_float(env.get("pm10"), 35.0)
         no2 = _safe_float(env.get("no2"), 25.0)
+        so2 = _safe_float(env.get("so2"), 18.0)
+        o3 = _safe_float(env.get("o3"), 65.0)
+        co = _safe_float(env.get("co"), 1.2)
         temp_c = _safe_float(env.get("temperature_c"), 25.0)
         wind_ms = max(_safe_float(env.get("wind_speed_ms"), 2.0), 0.1)
 
@@ -156,19 +164,66 @@ def calculate_eco_risk_dataframe(
         else:
             risk_level = "low"
 
+        health_checks = item.get("health_checks") or {
+            "aqi": evaluate_metric_health("aqi", aqi),
+            "pm25": evaluate_metric_health("pm25", pm25),
+            "pm10": evaluate_metric_health("pm10", pm10),
+            "no2": evaluate_metric_health("no2", no2),
+            "so2": evaluate_metric_health("so2", so2),
+            "o3": evaluate_metric_health("o3", o3),
+            "co": evaluate_metric_health("co", co),
+            "wind_speed_ms": evaluate_metric_health("wind_speed_ms", wind_ms),
+        }
+
         rows.append(
             {
                 "location_id": str(loc.get("id", "unknown-zone")),
                 "location_name": str(loc.get("name", "Bilinmeyen Bölge")),
                 "latitude": _safe_float(loc.get("latitude"), 0.0),
                 "longitude": _safe_float(loc.get("longitude"), 0.0),
+                "province": loc.get("province"),
+                "district": loc.get("district"),
+                "neighborhood": loc.get("neighborhood"),
+                "address": loc.get("address"),
+                "building_name": loc.get("building_name"),
+                "altitude_m": loc.get("altitude_m"),
+                "terrain_slope_deg": loc.get("terrain_slope_deg"),
+                "terrain_aspect": loc.get("terrain_aspect"),
                 "aqi": aqi,
                 "pm25": pm25,
+                "pm10": pm10,
                 "no2": no2,
+                "so2": so2,
+                "o3": o3,
+                "co": co,
                 "temperature_c": temp_c,
+                "humidity_pct": _safe_float(env.get("humidity_pct"), 55.0),
                 "wind_speed_ms": wind_ms,
+                "wind_direction_deg": _safe_float(env.get("wind_direction_deg"), 45.0),
+                "wind_gust_ms": env.get("wind_gust_ms"),
+                "prevailing_wind_direction": env.get("prevailing_wind_direction"),
+                "solar_radiation_wm2": _safe_float(env.get("solar_radiation_wm2"), 550.0),
+                "building_height_m": urb.get("building_height_m"),
+                "floor_count": urb.get("floor_count"),
+                "building_count": urb.get("building_count"),
+                "building_density": urb.get("building_density"),
+                "building_spacing_m": urb.get("building_spacing_m"),
+                "green_area_ratio_pct": urb.get("green_area_ratio_pct"),
+                "ndvi": urb.get("ndvi"),
+                "tree_count": urb.get("tree_count"),
+                "soil_type": urb.get("soil_type"),
+                "soil_ph": urb.get("soil_ph"),
+                "soil_moisture_pct": urb.get("soil_moisture_pct"),
+                "frost_risk": urb.get("frost_risk"),
+                "traffic_density": env.get("traffic_density"),
+                "distance_to_industry_m": env.get("distance_to_industry_m"),
+                "green_roof_potential": item.get("solar", {}).get("green_roof_potential"),
+                "optimal_orientation": item.get("solar", {}).get("optimal_orientation"),
+                "optimal_tilt_deg": item.get("solar", {}).get("optimal_tilt_deg"),
+                "annual_co2_reduction_tons": carb.get("annual_co2_reduction_tons"),
                 "eco_risk_score": round(eco_risk_score, 2),
                 "risk_level": risk_level,
+                "health_checks": health_checks,
             }
         )
 
@@ -262,7 +317,7 @@ def evaluate_solar_potential(
 
 
 def analyze_environment(records: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    """Bölgesel risk ve güneş potansiyeli özetini ortak şema uyumlu döndürür."""
+    """Bölgesel risk, sağlıklı referans kıyasları ve güneş potansiyeli özetini döndürür."""
     risk_df, is_mock = calculate_eco_risk_dataframe(records)
     solar_result = evaluate_solar_potential(records)
 
@@ -271,6 +326,7 @@ def analyze_environment(records: list[dict[str, Any]] | None = None) -> dict[str
 
     return {
         "meta": _build_meta(is_mock=is_mock, source="SampleData"),
+        "healthy_benchmarks": HEALTHY_BENCHMARKS,
         "summary": {
             "zone_count": len(zones),
             "average_eco_risk_score": avg_risk,

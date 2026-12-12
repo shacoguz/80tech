@@ -10,72 +10,59 @@ from recommendations import generate_recommendations
 
 load_dotenv()
 
+INTENT_OPTIONS: list[dict[str, str]] = [
+    {"id": "new_house", "label": "Yeni ev / konut yapmak"},
+    {"id": "retrofit_house", "label": "Var olan evi iyileştirmek"},
+    {"id": "garden_landscape", "label": "Bahçe / dış alan bitkilendirmek"},
+    {"id": "indoor_balcony", "label": "Ev içi / balkon düzenlemek"},
+]
 
-def build_mock_assistant_reply(
-    user_message: str,
-    analysis_summary: dict[str, Any] | None = None,
-    forecast_summary: dict[str, Any] | None = None,
-    recommendations_summary: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Generate a deterministic mock assistant response when LLM keys or inputs are unavailable."""
-    clean_msg = (user_message or "").strip()
-    trend = "decreasing"
-    if isinstance(forecast_summary, dict):
-        trend = str(forecast_summary.get("trend", trend))
 
-    recs: list[dict[str, Any]] = []
-    if isinstance(recommendations_summary, dict) and isinstance(
-        recommendations_summary.get("recommendations"), list
-    ):
-        recs = recommendations_summary["recommendations"]
-    else:
-        mock_rec_bundle = generate_recommendations(
-            analysis_summary=analysis_summary,
-            forecast_summary=forecast_summary,
-            max_items=2,
-            force_mock=True,
-        )
-        recs = mock_rec_bundle.get("recommendations", [])
-
-    top_titles = [str(item.get("title", "")).strip() for item in recs if item.get("title")]
-    rec_text = ", ".join(top_titles[:2]) if top_titles else "yük kaydırma ve eşik izleme"
-
-    reply = (
-        f"[Mock Asistan] '{clean_msg}' sorusu için mevcut eğilim '{trend}' görünüyor. "
-        f"Öne çıkan aksiyonlar: {rec_text}."
+def _build_initial_analysis_prompt(
+    analysis_summary: dict[str, Any] | None,
+    forecast_summary: dict[str, Any] | None,
+    recommendations_summary: dict[str, Any] | None,
+) -> str:
+    payload = {
+        "analysis": analysis_summary or {},
+        "forecast": forecast_summary or {},
+        "recommendations": recommendations_summary or {},
+    }
+    return (
+        "Sen EcoTwin AI kentsel ikiz ve ekolojik tasarım danışmanısın.\n"
+        "Görevin kısa, net ve gereksiz detaylara boğmadan kullanıcıya şu 3 şeyi sunmaktır:\n"
+        "1. **Bölge Özeti & Skor Gerekçesi:** Hava kalitesi, rüzgâr, güneş ve 0-100 puanların hangi verilere/eşiklere göre çıktığını 3-4 kısa maddede özetle.\n"
+        "2. **Bu Alan Neye Elverişli & Neler Kurulabilir?:** Elimizdeki verilere göre bu konumda nelerin kurulabileceğini kısa maddelerle söyle.\n"
+        "3. **Tek Soru:** En sonda sadece **'Siz ise bu alanda ne yapmayı düşünüyorsunuz?'** diye sor (ör. yeni ev yapmak, var olan evi iyileştirmek, bahçeye bitki/ağaç ekmek, ev içi/balkon düzenlemek).\n"
+        "Uzun paragraflar yazma, bağlamda olmayan sayıları uydurma, Türkçe yaz.\n"
+        f"Veriler:\n{json.dumps(payload, ensure_ascii=False, default=str)}"
     )
 
-    return {
-        "status": "ok",
-        "is_mock": True,
-        "provider": "mock",
-        "reply": reply,
-        "context_used": {
-            "has_analysis": analysis_summary is not None,
-            "has_forecast": forecast_summary is not None,
-            "has_recommendations": len(recs) > 0,
-        },
-    }
 
-
-def _build_assistant_prompt(
+def _build_chat_prompt(
     user_message: str,
     history: list[dict[str, str]] | None = None,
     analysis_summary: dict[str, Any] | None = None,
     forecast_summary: dict[str, Any] | None = None,
     recommendations_summary: dict[str, Any] | None = None,
 ) -> str:
-    context_payload = {
-        "analysis": analysis_summary or {"note": "mock_analysis_placeholder"},
-        "forecast": forecast_summary or {"note": "mock_forecast_placeholder"},
-        "recommendations": recommendations_summary or {"note": "mock_recommendations_placeholder"},
-        "history": (history or [])[-6:],
-        "user_message": user_message,
+    payload = {
+        "analysis": analysis_summary or {},
+        "forecast": forecast_summary or {},
+        "recommendations": recommendations_summary or {},
+        "conversation_history": (history or [])[-8:],
+        "latest_user_message": user_message,
     }
     return (
-        "Sen EcoTwin AI asistanısın. Verilen analiz, tahmin ve öneri bağlamına dayanarak "
-        "kısa, net, Türkçe ve uygulanabilir yanıt ver. Bağlamda olmayan sayıları uydurma.\n"
-        f"Bağlam ve Soru:\n{json.dumps(context_payload, ensure_ascii=False, default=str)}"
+        "Sen EcoTwin AI kentsel ikiz ve ekolojik tasarım danışmanısın. Kısa, net ve doğrudan uygulanabilir cevap ver.\n"
+        "KESİN KURALLAR:\n"
+        "1. **Veriyi Kullanıcıya Sorma, Kendin Kullan:** Elimizde bu konumun canlı güneş yönü/açısı, güneş radyasyonu, rüzgâr yönü/hızı, hava kalitesi ve toprak verileri ZATEN VAR. Kullanıcıya asla 'güneş ne taraftan geliyor?', 'balkonun ne tarafa bakıyor?', 'çatı tipin ne?', 'kaç m²?' veya 'bütçen ne?' gibi sorular SORMA. Bağlamdaki verilere bakıp güneşin/rüzgârın yönünü kendin söyleyerek doğrudan öneri ver.\n"
+        "2. **Ev İçi vs Dış Mekan Bitki Ayrımı:**\n"
+        "   - Kullanıcı **ev içinde veya balkonda** bitki/iyileştirme istiyorsa: Ev tipi / saksıya uygun bitkiler öner (ör. hava temizleyici paşa kılıcı, barış çiçeği, kurdele çiçeği; güneş alan balkon için lavanta, biberiye).\n"
+        "   - Kullanıcı **dışarıya, bahçeye veya arsaya** ekim/yapı istiyorsa: Dış mekâna uygun ağaç ve bitkiler öner (ör. ıhlamur, akçaağaç, gürgen, lavanta, biberiye, yağmur bahçesi) ve yeni ev yapılacaksa cephe yönü (Güney / Güney-Doğu) ile kat sınırını (2-3 kat) net belirt.\n"
+        "3. **Kısa Tut:** Cevabı uzatma, en fazla 4-5 kısa maddeyle bitir. Bütçe, metrekare veya teknik sorgu açma; sadece en sonda tek cümleyle 'Başka bir planınız veya sormak istediğiniz bir şey var mı?' de.\n"
+        "Bağlamda olmayan sensör verilerini uydurma; Türkçe yaz.\n"
+        f"Sohbet Bağlamı:\n{json.dumps(payload, ensure_ascii=False, default=str)}"
     )
 
 
@@ -109,7 +96,7 @@ def _call_openai(prompt: str) -> str | None:
             messages=[
                 {
                     "role": "system",
-                    "content": "Kısa, net, Türkçe ve veriye dayalı yanıt veren bir AI asistanısın.",
+                    "content": "Elindeki canlı konum/güneş/rüzgâr verilerine göre doğrudan, kısa ve net öneri veren EcoTwin AI danışmanısın; kullanıcıya m², bütçe veya güneş yönü sormazsın.",
                 },
                 {"role": "user", "content": prompt},
             ],
@@ -121,8 +108,100 @@ def _call_openai(prompt: str) -> str | None:
         return None
 
 
+def _fallback_opening(rec_bundle: dict[str, Any]) -> str:
+    scores = rec_bundle.get("topic_scores", [])
+    score_lines = [
+        f"- **{s.get('label')}:** {s.get('score_0_100')}/100 ({s.get('scoring_basis', '')})"
+        for s in scores
+        if s.get("label")
+    ]
+    return (
+        "Bölge verilerini analiz ettim:\n"
+        + "\n".join(score_lines)
+        + "\n\n**Bu Alan Neye Elverişli & Neler Kurulabilir?**\n"
+        "- Güneş enerjisi (GES) ve güney cepheli düşük katlı (2-3 kat) ekolojik konut\n"
+        "- Rüzgâr koridorunu koruyan yeşil alan ve yerel bitkilendirme\n\n"
+        "**Siz ise bu alanda ne yapmayı düşünüyorsunuz?**"
+    )
+
+
+def _fallback_chat(user_message: str, rec_bundle: dict[str, Any]) -> str:
+    lower = user_message.lower()
+    arch = rec_bundle.get("architectural_guidance", {}).get("new_construction", {})
+    facing = arch.get("recommended_facing_direction", "Güney / Güney-Doğu")
+    floors = arch.get("recommended_floor_count", "2 - 3 kat")
+
+    if any(k in lower for k in ("ev içi", "ev ici", "içeri", "iceri", "oda", "salon", "balkon")):
+        return (
+            "Canlı konum verilerine göre güneş **Güney / Güney-Doğu** hattından güçlü geliyor ve hava kirliliği baskısı yüksek:\n"
+            "- **Ev İçi Bitkiler:** Hava kalitesini dengelemek için paşa kılıcı, barış çiçeği ve kurdele çiçeği tercih edebilirsiniz.\n"
+            "- **Balkon Bitkileri:** Güneş alan cepheye lavanta ve biberiye ekmenizi öneririm; hem sıcağa dayanıklıdır hem partikül tutar.\n"
+            "- **Cephe & Havalandırma:** Güney cephede yazın gölgelik/perde kullanın, karşı cephelerden çapraz havalandırma sağlayın.\n\n"
+            "Başka bir planınız veya sormak istediğiniz bir şey var mı?"
+        )
+    if any(k in lower for k in ("bahçe", "bahce", "dışarı", "disari", "arsa", "ağaç", "agac", "ek")):
+        return (
+            "Canlı konum ve toprak verilerine göre dış alan önerileri:\n"
+            "- **Dış Mekân Ağaç & Bitkiler:** Hâkim rüzgâr yönüne rüzgârı tamamen kesmeyecek aralıklarla ıhlamur, akçaağaç veya gürgen; güneşli alanlara lavanta ve biberiye ekmenizi öneririm.\n"
+            "- **Zemin:** Su geçirgen taş yollar ve yağmur bahçesi oluşturun.\n\n"
+            "Başka bir planınız veya sormak istediğiniz bir şey var mı?"
+        )
+    return (
+        f"Canlı konum verilerine göre bu alandaki planınız için temel özellikler:\n"
+        f"- **Cephe Yönü:** Güneş bu konumda **{facing}** hattından en verimli geliyor; ana cepheyi buraya çevirin.\n"
+        f"- **Kat & Yapı:** Hava koridorunu kapatmamak için **{floors}** ve komşu yapılara en az 12 m mesafe bırakın.\n"
+        f"- **Bitkilendirme:** Dış bahçeye ıhlamur, akçaağaç ve lavanta; ev içine ise paşa kılıcı ve kurdele çiçeği yerleştirebilirsiniz.\n\n"
+        "Başka bir planınız veya sormak istediğiniz bir şey var mı?"
+    )
+
+
+def start_assistant_session(
+    analysis_summary: dict[str, Any] | None = None,
+    forecast_summary: dict[str, Any] | None = None,
+    recommendations_summary: dict[str, Any] | None = None,
+    prefer_provider: str = "auto",
+    force_mock: bool = False,
+) -> dict[str, Any]:
+    """
+    First turn of the chatbot: summarizes all data, states what the land/area
+    is suitable for & what can be built, and asks the user what they plan to do.
+    """
+    rec_bundle = recommendations_summary
+    if not isinstance(rec_bundle, dict) or not rec_bundle.get("recommendations"):
+        rec_bundle = generate_recommendations(
+            analysis_summary=analysis_summary,
+            forecast_summary=forecast_summary,
+            max_items=3,
+            force_mock=force_mock,
+        )
+
+    if not force_mock:
+        prompt = _build_initial_analysis_prompt(analysis_summary, forecast_summary, rec_bundle)
+        providers = ["openai", "gemini"] if prefer_provider == "openai" else ["gemini", "openai"]
+        for provider in providers:
+            reply_text = _call_gemini(prompt) if provider == "gemini" else _call_openai(prompt)
+            if reply_text:
+                return {
+                    "status": "ok",
+                    "is_mock": False,
+                    "provider": provider,
+                    "reply": reply_text,
+                    "suggested_intents": INTENT_OPTIONS,
+                    "recommendations_summary": rec_bundle,
+                }
+
+    return {
+        "status": "ok",
+        "is_mock": True,
+        "provider": "mock",
+        "reply": _fallback_opening(rec_bundle),
+        "suggested_intents": INTENT_OPTIONS,
+        "recommendations_summary": rec_bundle,
+    }
+
+
 def ask_assistant(
-    user_message: str,
+    user_message: str = "",
     history: list[dict[str, str]] | None = None,
     analysis_summary: dict[str, Any] | None = None,
     forecast_summary: dict[str, Any] | None = None,
@@ -131,68 +210,104 @@ def ask_assistant(
     force_mock: bool = False,
 ) -> dict[str, Any]:
     """
-    Answer a user prompt grounded in module outputs and optional chat history.
-    Falls back cleanly to mock mode when `force_mock=True` or no API key/response is available.
+    Concise multi-turn interactive chatbot turn grounded directly in live sensor/location data.
     """
-    if not isinstance(user_message, str) or not user_message.strip():
-        raise ValueError("user_message cannot be empty.")
-
-    clean_message = user_message.strip()
-    has_any_context = any(
-        item is not None
-        for item in (analysis_summary, forecast_summary, recommendations_summary)
-    )
-
-    if force_mock or not has_any_context:
-        return build_mock_assistant_reply(
-            user_message=clean_message,
+    clean_message = (user_message or "").strip()
+    if not clean_message:
+        return start_assistant_session(
             analysis_summary=analysis_summary,
             forecast_summary=forecast_summary,
             recommendations_summary=recommendations_summary,
+            prefer_provider=prefer_provider,
+            force_mock=force_mock,
         )
 
-    prompt = _build_assistant_prompt(
-        user_message=clean_message,
-        history=history,
-        analysis_summary=analysis_summary,
-        forecast_summary=forecast_summary,
-        recommendations_summary=recommendations_summary,
+    rec_bundle = recommendations_summary
+    if not isinstance(rec_bundle, dict) or not rec_bundle.get("recommendations"):
+        rec_bundle = generate_recommendations(
+            analysis_summary=analysis_summary,
+            forecast_summary=forecast_summary,
+            max_items=3,
+            force_mock=force_mock,
+        )
+
+    if not force_mock:
+        prompt = _build_chat_prompt(
+            user_message=clean_message,
+            history=history,
+            analysis_summary=analysis_summary,
+            forecast_summary=forecast_summary,
+            recommendations_summary=rec_bundle,
+        )
+        providers = ["openai", "gemini"] if prefer_provider == "openai" else ["gemini", "openai"]
+        for provider in providers:
+            reply_text = _call_gemini(prompt) if provider == "gemini" else _call_openai(prompt)
+            if reply_text:
+                return {
+                    "status": "ok",
+                    "is_mock": False,
+                    "provider": provider,
+                    "reply": reply_text,
+                    "suggested_intents": INTENT_OPTIONS,
+                    "context_used": {
+                        "has_analysis": analysis_summary is not None,
+                        "has_forecast": forecast_summary is not None,
+                        "has_recommendations": True,
+                        "history_turns": len(history or []),
+                    },
+                }
+
+    return {
+        "status": "ok",
+        "is_mock": True,
+        "provider": "mock",
+        "reply": _fallback_chat(clean_message, rec_bundle),
+        "suggested_intents": INTENT_OPTIONS,
+        "context_used": {
+            "has_analysis": analysis_summary is not None,
+            "has_forecast": forecast_summary is not None,
+            "has_recommendations": True,
+            "history_turns": len(history or []),
+        },
+    }
+
+
+def run_interactive_cli() -> None:
+    """Terminal üzerinden canlı kısa sohbet testi (çıkmak için 'q' yazın)."""
+    from analyzer import analyze_environment
+    from predictor import predict_series
+
+    analysis = analyze_environment()
+    forecast = predict_series(horizon_days=5)
+    recs = generate_recommendations(analysis_summary=analysis, forecast_summary=forecast, force_mock=False)
+
+    history: list[dict[str, str]] = []
+    first = start_assistant_session(
+        analysis_summary=analysis,
+        forecast_summary=forecast,
+        recommendations_summary=recs,
+        force_mock=False,
     )
+    print(f"\n[EcoTwin AI - {first['provider']}]:\n{first['reply']}\n")
+    history.append({"role": "assistant", "content": first["reply"]})
 
-    if prefer_provider == "openai":
-        providers = ["openai", "gemini"]
-    else:
-        providers = ["gemini", "openai"]
-
-    for provider in providers:
-        reply_text = _call_gemini(prompt) if provider == "gemini" else _call_openai(prompt)
-        if reply_text:
-            return {
-                "status": "ok",
-                "is_mock": False,
-                "provider": provider,
-                "reply": reply_text,
-                "context_used": {
-                    "has_analysis": analysis_summary is not None,
-                    "has_forecast": forecast_summary is not None,
-                    "has_recommendations": recommendations_summary is not None,
-                },
-            }
-
-    fallback = build_mock_assistant_reply(
-        user_message=clean_message,
-        analysis_summary=analysis_summary,
-        forecast_summary=forecast_summary,
-        recommendations_summary=recommendations_summary,
-    )
-    fallback["note"] = "LLM anahtarı veya yanıtı bulunamadığı için mock asistan yanıtı döndürüldü."
-    return fallback
+    while True:
+        user_in = input("Sen (çıkmak için q): ").strip()
+        if not user_in or user_in.lower() in {"q", "quit", "exit"}:
+            print("Sohbet sonlandırıldı.")
+            break
+        history.append({"role": "user", "content": user_in})
+        resp = ask_assistant(
+            user_message=user_in,
+            history=history,
+            analysis_summary=analysis,
+            forecast_summary=forecast,
+            recommendations_summary=recs,
+            force_mock=False,
+        )
+        print(f"\n[EcoTwin AI - {resp['provider']}]:\n{resp['reply']}\n")
+        history.append({"role": "assistant", "content": resp["reply"]})
 
 
 if __name__ == "__main__":
-    result = ask_assistant(
-        user_message=" Önümüzdeki 5 gün için en kritik adım ne olmalı?",
-        force_mock=True,
-    )
-    print("Mock assistant status:", result["status"], "| is_mock:", result["is_mock"])
-    print("Reply:", result["reply"])
+    run_interactive_cli()
