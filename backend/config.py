@@ -36,6 +36,19 @@ class Settings:
     cors_origins: list[str] = field(default_factory=lambda: list(DEFAULT_CORS_ORIGINS))
     http_timeout_s: float = 10.0
     open_meteo_base_url: str = "https://api.open-meteo.com/v1/forecast"
+    open_meteo_aq_base_url: str = "https://air-quality-api.open-meteo.com/v1/air-quality"
+    # Model-based air quality source: pending team approval (sozlesmeson.md names OpenAQ).
+    open_meteo_aq_enabled: bool = True
+    openaq_base_url: str = "https://api.openaq.org/v3"
+    openaq_api_key: str | None = None
+    openaq_max_stations: int = 3
+    openaq_stale_after_hours: float = 3.0
+
+
+def _parse_bool(raw: str | None, default: bool) -> bool:
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
 def load_settings() -> Settings:
@@ -45,7 +58,19 @@ def load_settings() -> Settings:
         open_meteo_base_url=os.getenv(
             "OPEN_METEO_BASE_URL", "https://api.open-meteo.com/v1/forecast"
         ),
+        open_meteo_aq_base_url=os.getenv(
+            "OPEN_METEO_AQ_BASE_URL", "https://air-quality-api.open-meteo.com/v1/air-quality"
+        ),
+        open_meteo_aq_enabled=_parse_bool(os.getenv("ECOTWIN_ENABLE_OPEN_METEO_AQ"), True),
+        openaq_base_url=os.getenv("OPENAQ_BASE_URL", "https://api.openaq.org/v3"),
+        openaq_api_key=(os.getenv("OPENAQ_API_KEY") or "").strip() or None,
+        openaq_stale_after_hours=_parse_float(os.getenv("OPENAQ_STALE_AFTER_HOURS"), 3.0),
     )
 
 
 settings = load_settings()
+
+
+def get_settings() -> Settings:
+    """FastAPI dependency (overridable in tests)."""
+    return settings

@@ -52,7 +52,7 @@ class Solar(BaseModel):
     annual_co2_offset_tons: float | None = None
 
 
-FieldStatus = Literal["ok", "unavailable", "not_implemented"]
+FieldStatus = Literal["ok", "unavailable", "not_implemented", "disabled"]
 
 
 class WeatherExtras(BaseModel):
@@ -95,6 +95,30 @@ class Forecast(BaseModel):
     daily: DailyForecast
 
 
+class AirQualityPollutants(BaseModel):
+    co: float | None = Field(None, description="µg/m³, carbon MONOXIDE (not CO2)")
+    so2: float | None = Field(None, description="µg/m³")
+    o3: float | None = Field(None, description="µg/m³")
+    dust: float | None = Field(None, description="µg/m³, mineral dust near surface")
+
+
+class EnvironmentAirQuality(BaseModel):
+    """Source details of environment.aqi/pm25/pm10/no2 (proposed, pending team approval)."""
+
+    status: Literal["ok", "unavailable", "disabled"]
+    source: str
+    data_type: str = "model"
+    model: str | None = None
+    resolution: str | None = None
+    aqi_standard: str | None = None
+    aqi_category: str | None = None
+    observation_time_utc: str | None = None
+    averaging_interval_s: int | None = None
+    model_grid: ModelGrid | None = None
+    pollutants: AirQualityPollutants = AirQualityPollutants()
+    error: str | None = None
+
+
 class EnvironmentDetails(BaseModel):
     data_type: str = Field(..., description="'model' = numerical weather model, not a sensor")
     observation_time_utc: str | None = Field(None, description="Validity time of current values")
@@ -105,9 +129,11 @@ class EnvironmentDetails(BaseModel):
     model_grid: ModelGrid
     weather: WeatherExtras
     field_status: dict[str, FieldStatus]
+    field_sources: dict[str, str] = Field(default_factory=dict)
     units: dict[str, str]
     notes: list[str]
     forecast: Forecast | None = None
+    air_quality: EnvironmentAirQuality | None = None
 
 
 class EnvironmentResponse(BaseModel):
@@ -116,6 +142,101 @@ class EnvironmentResponse(BaseModel):
     environment: Environment
     solar: Solar
     details: EnvironmentDetails
+
+
+# ----------------------------------------------------------------- /api/air-quality
+
+
+class AirQualityValues(BaseModel):
+    aqi: float | None = Field(None, description="European AQI (see details.aqi_standard)")
+    aqi_category: str | None = Field(None, description="EEA band of aqi")
+    pm25: float | None = Field(None, description="µg/m³")
+    pm10: float | None = Field(None, description="µg/m³")
+    no2: float | None = Field(None, description="µg/m³")
+    co: float | None = Field(None, description="µg/m³, carbon MONOXIDE (not CO2)")
+    so2: float | None = Field(None, description="µg/m³")
+    o3: float | None = Field(None, description="µg/m³")
+    dust: float | None = Field(None, description="µg/m³")
+
+
+class AirQualitySeries(BaseModel):
+    time_utc: list[str | None]
+    aqi: list[float | None]
+    pm25: list[float | None]
+    pm10: list[float | None]
+    no2: list[float | None]
+    co: list[float | None]
+    so2: list[float | None]
+    o3: list[float | None]
+    dust: list[float | None]
+
+
+class ModelAirQualityInfo(BaseModel):
+    status: Literal["ok", "unavailable", "disabled"]
+    source: str
+    data_type: str = "model"
+    model: str
+    domain: str
+    resolution: str
+    observation_time_utc: str | None = None
+    averaging_interval_s: int | None = None
+    timezone: str | None = None
+    model_grid: ModelGrid | None = None
+    error: str | None = None
+
+
+class StationMeasurement(BaseModel):
+    parameter: str | None
+    value: float | None
+    units: str | None = Field(None, description="As reported by OpenAQ, not converted")
+    datetime_utc: str | None
+    age_hours: float | None
+    is_stale: bool
+    sensor_id: int | None = None
+
+
+class Station(BaseModel):
+    location_id: int | None
+    name: str | None
+    provider: str | None
+    latitude: float
+    longitude: float
+    distance_km: float = Field(..., description="Great-circle distance from the requested point")
+    is_monitor: bool | None = None
+    datetime_last_utc: str | None = None
+    measurements: list[StationMeasurement]
+
+
+class StationsInfo(BaseModel):
+    status: Literal[
+        "ok", "no_api_key", "no_stations_in_radius", "no_recent_data",
+        "unauthorized", "rate_limited", "timeout", "error", "disabled",
+    ]
+    source: str
+    data_type: str = "station_measurement"
+    search_radius_km: float
+    stale_after_hours: float
+    message: str | None = None
+    items: list[Station] = Field(default_factory=list)
+
+
+class AirQualityDetails(BaseModel):
+    aqi_standard: str
+    model: ModelAirQualityInfo
+    stations: StationsInfo
+    history: AirQualitySeries | None = None
+    forecast: AirQualitySeries | None = None
+    field_status: dict[str, FieldStatus]
+    field_sources: dict[str, str]
+    units: dict[str, str]
+    notes: list[str]
+
+
+class AirQualityResponse(BaseModel):
+    meta: Meta
+    location: Location
+    air_quality: AirQualityValues
+    details: AirQualityDetails
 
 
 class HealthResponse(BaseModel):

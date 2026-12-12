@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from main import app
 from services.http_client import get_http_client
+from tests.samples import AQ_HOST, SAMPLE_OPEN_METEO_AQ
 
 SAMPLE_OPEN_METEO = {
     "latitude": 41.196407,
@@ -53,12 +54,6 @@ def make_client(handler) -> TestClient:
     return TestClient(app)
 
 
-@pytest.fixture(autouse=True)
-def clear_overrides():
-    yield
-    app.dependency_overrides.clear()
-
-
 def assert_meta(body: dict) -> None:
     meta = body["meta"]
     assert set(meta) == {"source", "is_mock", "is_simulated", "timestamp"}
@@ -78,6 +73,8 @@ def test_environment_success_maps_contract_fields():
     seen = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == AQ_HOST:
+            return httpx.Response(200, json=SAMPLE_OPEN_METEO_AQ)
         seen["params"] = dict(request.url.params)
         return httpx.Response(200, json=SAMPLE_OPEN_METEO)
 
@@ -89,7 +86,10 @@ def test_environment_success_maps_contract_fields():
     assert "shortwave_radiation" in seen["params"]["current"]
 
     assert_meta(body)
-    assert body["meta"] == {**body["meta"], "source": "Open-Meteo", "is_mock": False, "is_simulated": False}
+    assert body["meta"] == {
+        **body["meta"], "source": "Open-Meteo + Open-Meteo Air Quality (CAMS)",
+        "is_mock": False, "is_simulated": False,
+    }
     assert body["location"] == {"id": None, "name": None, "latitude": 41.2049, "longitude": 32.6277}
     env = body["environment"]
     assert env["temperature_c"] == 5.6
@@ -97,8 +97,9 @@ def test_environment_success_maps_contract_fields():
     assert env["wind_speed_ms"] == 0.76
     assert env["wind_direction_deg"] == 23
     assert env["solar_radiation_wm2"] == 5.0
-    # Not implemented yet -> null, never invented
-    assert env["aqi"] is None and env["pm25"] is None and env["pm10"] is None and env["no2"] is None
+    # Air quality (CAMS model) fills the contract fields
+    assert (env["aqi"], env["pm25"], env["pm10"], env["no2"]) == (53, 38.4, 44.9, 7.8)
+    # Solar not implemented yet -> null, never invented
     assert all(value is None for value in body["solar"].values())
 
     details = body["details"]
@@ -106,7 +107,8 @@ def test_environment_success_maps_contract_fields():
     assert details["observation_time_utc"] == "2026-12-12T14:15:00Z"  # 17:15 local (UTC+3)
     assert details["averaging_interval_s"] == 900
     assert details["weather"] == {"wind_gusts_ms": 2.0, "precipitation_mm": 0.03, "cloud_cover_pct": 100}
-    assert details["field_status"]["environment.aqi"] == "not_implemented"
+    assert details["field_status"]["environment.aqi"] == "ok"
+    assert details["field_status"]["solar.annual_generation_mwh"] == "not_implemented"
     assert details["field_status"]["environment.temperature_c"] == "ok"
     assert details["forecast"] is None
 
@@ -200,6 +202,8 @@ def test_environment_forecast_block():
     seen = {}
 
     def handler(request):
+        if request.url.host == AQ_HOST:
+            return httpx.Response(200, json=SAMPLE_OPEN_METEO_AQ)
         seen["params"] = dict(request.url.params)
         return httpx.Response(200, json=payload)
 

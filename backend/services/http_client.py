@@ -13,12 +13,23 @@ USER_AGENT = "EcoTwinAI-Backend/0.1"
 class UpstreamError(Exception):
     """An external data source failed or returned unusable data."""
 
-    def __init__(self, source: str, message: str, *, status_code: int = 502, details: Any = None):
+    def __init__(
+        self,
+        source: str,
+        message: str,
+        *,
+        status_code: int = 502,
+        details: Any = None,
+        code: str | None = None,
+    ):
         super().__init__(message)
         self.source = source
         self.message = message
         self.status_code = status_code
         self.details = details
+        if code is None:
+            code = "upstream_timeout" if status_code == 504 else "upstream_error"
+        self.code = code
 
 
 def create_http_client(timeout_s: float) -> httpx.AsyncClient:
@@ -36,11 +47,15 @@ async def get_http_client(request: Request) -> httpx.AsyncClient:
 
 
 async def get_json(
-    client: httpx.AsyncClient, source: str, url: str, params: dict[str, Any]
+    client: httpx.AsyncClient,
+    source: str,
+    url: str,
+    params: dict[str, Any],
+    headers: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """GET a JSON document, translating transport/HTTP problems into UpstreamError."""
     try:
-        response = await client.get(url, params=params)
+        response = await client.get(url, params=params, headers=headers)
     except httpx.TimeoutException as exc:
         raise UpstreamError(source, f"{source} request timed out", status_code=504) from exc
     except httpx.HTTPError as exc:
@@ -51,6 +66,21 @@ async def get_json(
     except ValueError:
         payload = None
 
+    if response.status_code == 429:
+        raise UpstreamError(
+            source,
+            f"{source} rate limit exceeded",
+            status_code=503,
+            code="upstream_rate_limited",
+            details={"retry_after_s": response.headers.get("retry-after")
+                     or response.headers.get("x-ratelimit-reset")},
+        )
+    if response.status_code in (401, 403):
+        raise UpstreamError(
+            source,
+            f"{source} rejected the credentials (HTTP {response.status_code})",
+            code="upstream_unauthorized",
+        )
     if response.status_code >= 400:
         reason = payload.get("reason") if isinstance(payload, dict) else None
         raise UpstreamError(
