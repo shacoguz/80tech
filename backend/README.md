@@ -34,6 +34,10 @@ py -3 -m venv .venv            # veya: python3.15 -m venv .venv
 | | `&tilt_deg=0..90&azimuth_deg=-180..180` | Yalnız PV: panel eğimi / yönü (0 = güney, -90 = doğu, 90 = batı); verilmezse PVGIS optimum |
 | | `&system_loss_pct=14&mounting=free\|building&technology=crystSi\|CIS\|CdTe` | Yalnız PV: sistem kaybı, montaj, teknoloji |
 | | `&emission_factor_t_per_mwh=..` | Yalnız PV: şebeke emisyon faktörü (varsayılan ETKB 2021 birleşik marj, güneş/rüzgâr: 0,6345 tCO2/MWh) |
+| GET | `/api/buildings?latitude=..&longitude=..` | OSM bina geometrileri (GeoJSON), taban alanı, çevre, yükseklik (kayıtlı / kat sayısından tahmin / bilinmiyor), tıklanan noktadaki bina (`selected_building`) |
+| | `&radius_m=10..500` (varsayılan 150) `&include_geometry=true\|false` `&limit=1..500` (varsayılan 200) | Arama yarıçapı, geometrilerin dahil edilmesi, `nearby_buildings` üst sınırı |
+| | `&osm_type=way\|relation&osm_id=..` | Haritadan gelen OSM kimliğiyle bina seçimi (nokta-çokgen testi yerine) |
+| | `&floor_height_m=2..6` | Kat başına yükseklik varsayımı (varsayılan 3 m, yalnız tahminlerde kullanılır) |
 | GET | `/api/location?latitude=..&longitude=..` | İl, ilçe, mahalle, yol, bina adı (varsa) — Nominatim; rakım — Copernicus DEM GLO-90 |
 
 `/api/environment` içindeki `aqi`, `pm25`, `pm10`, `no2` alanları da CAMS modelinden dolar;
@@ -46,7 +50,7 @@ Hatalar: `{"meta": {...}, "error": {"code", "message", "details"}}` —
 
 ```powershell
 .venv\Scripts\python.exe -m pytest            # çevrimdışı (mock)
-.venv\Scripts\python.exe -m pytest -m live    # canlı Open-Meteo
+.venv\Scripts\python.exe -m pytest -m live    # canlı dış API testleri (Open-Meteo, PVGIS, Nominatim, Overpass)
 ```
 
 ## Ortam değişkenleri
@@ -91,4 +95,56 @@ $env:ECOTWIN_CORS_ORIGINS = "http://localhost:5173"
   - PV tahmini yalnızca `peak_power_kwp` verildiğinde yapılır. Kapasite çatı alanından tahmin edilmez
     (`suitable_rooftop_m2` = null). CO2 = üretim × emisyon faktörü (tahmini, CO2 — CO değil).
   - PVGIS tarayıcıdan doğrudan çağrılamaz; frontend backend'i kullanmalıdır.
+- `/api/buildings` (OpenStreetMap, Overpass API):
+  - Yanıt: `selected_building` (nokta bir bina çokgeninin içindeyse, yoksa `null`), `nearby_buildings` (seçilen hariç,
+    sınıra uzaklığa göre sıralı), `summary` (sayılar ve oranlar), `details.selection` (durum, adaylar, en yakın bina),
+    `details.source` (Overpass sunucusu, OSM veri zamanı, önbellek, kısmi yanıt bilgisi).
+  - Seçim Shapely ile gerçek nokta-çokgen testidir (sınır toleransı 1 m). Durumlar: `inside`, `on_boundary`,
+    `multiple_matches` (örtüşen/bitişik binalar; bina seçilmez, `candidates` listelenir), `outside_near_buildings`
+    (en yakın bina **otomatik seçilmez**), `no_buildings_recorded`, `selected_by_osm_id`, `osm_id_not_found`,
+    `osm_id_not_a_building`. Overpass başarısızsa 502/503/504 hata döner; sahte bina üretilmez.
+  - Geometri: GeoJSON `Polygon`/`MultiPolygon`, koordinatlar `[longitude, latitude]`, dış halka saat yönü tersine
+    (RFC 7946). Multipolygon iç boşlukları (avlu) korunur; parçalı halkalar birleştirilir. Geçersiz geometriler
+    döndürülmez, `summary.invalid_geometry` ve `details.invalid_geometries` (neden) ile bildirilir.
+  - Alan ve çevre WGS84 üzerinde jeodezik hesaplanır (pyproj); mesafe/yön noktaya merkezli yerel azimutal eşit uzaklık
+    projeksiyonunda (Shapely). `footprint_area_m2` taban alanıdır, çatı yüzey alanı değildir.
+    `footprint_long_axis_bearing_deg` yalnızca geometrik uzun eksendir; gerçek çatı yönü yalnızca OSM'de
+    `roof:direction` kayıtlıysa `roof.direction_deg` içindedir.
+  - Yükseklik önceliği: (1) OSM `height` (çatı dahil; "OSM'de kayıtlı", tarafımızca doğrulanmamış; `m`, `ft`, `7'4"`
+    biçimleri), (2) bina parçalarının (`building:part`) en yüksek değeri, (3) `building:levels` × `floor_height_m`
+    (+ kayıtlıysa `roof:height`; `roof:levels` ayrıca eklenmez) — `is_estimated: true`, `assumptions` dolu,
+    (4) hiçbiri yoksa `height_m = null`. DEM rakımından bina yüksekliği türetilmez; görselleştirme için varsayılan
+    yükseklik üretilmez.
+  - **Yükseklik tahmini** (yalnızca OSM'de `height`, `building:levels` ve parça yüksekliği olmayan binalar):
+    `height_m` ve `levels` `null` kalır; tahmin `height.estimated_levels` ve `height.estimated_height_m`
+    (= kat × 3 m) alanlarına yazılır, `is_estimated: true`, yöntem `height_method` ve `assumptions` içindedir.
+    (a) `estimated_from_nearby_levels`: 300 m içinde kat sayısı OSM'de kayıtlı en az 3 aynı türde bina (türü bilinmeyen/genel konut/diğer
+    binalar için yoksa 150 m içinde en az 5 herhangi türde bina) → en yakın 15'inin medyan kat sayısı. Yalnızca kayıtlı kat sayıları
+    kullanılır; tahminler başka tahminlere girdi olmaz. (b) `assumed_default_levels`: senaryo varsayımı —
+    kent merkezinde türü bilinmeyen 5, apartman 5, kent dışı konut 3, müstakil ev 2, kırsal konut 2, okul 3,
+    ticari 3, garaj 1, bölge belirlenemezse / diğer türler 3 kat (`BUILDINGS_DEFAULT_LEVELS` ile değiştirilebilir,
+    `details.default_levels`). Bölge (`details.area_context`): noktanın 150 m çevresindeki kayıtlı OSM bina
+    yoğunluğu ve kaplama oranı (kentsel ≥ 3 bina/ha veya ≥ %15; kırsal < 0,5 bina/ha ve < %3; arada banliyö;
+    yarıçap < 100 m ise belirsiz). OSM'de eksik bina olması bölgeyi olduğundan kırsal gösterebilir.
+    Gölge/3D için kullanım: `height_m ?? estimated_height_m` (tahmin olduğu `is_estimated` ile gösterilmeli).
+  - `building:part` nesneleri bina sayılmaz, dış hatlarına (`parts`) bağlanır. `building=construction/proposed/
+    demolished/destroyed/razed/ruins/no` aktif bina sayılmaz (`summary.excluded_non_active`).
+  - OSM gönüllü verisidir; kapsam, doğruluk ve güncellik bölgeye göre değişir. Tapu, kadastro veya belediye ölçümü
+    değildir. Kayıtlı bina olmaması bölgede bina olmadığını kanıtlamaz (`summary.is_complete_inventory = false`).
+  - Performans: sunucular sırayla denenir (`OVERPASS_URLS`), en fazla 2 tur, turlar arası 2 sn, toplam
+    `OVERPASS_TOTAL_BUDGET_S` (55 sn). Sonuçlar 24 sa önbelleklenir; daha önce sorgulanan bir dairenin içinde kalan
+    yeni tıklamalar yeni sorgu üretmez (sorgu yarıçapı +50 m tamponla alınır); eşzamanlı aynı sorgular birleştirilir.
+    Public Overpass sunucuları sık sık kapasite sınırındadır: ilk sorgu 30–45 sn sürebilir veya 502/504 dönebilir.
+  - Kalıcı disk önbelleği: başarılı Overpass sonuçları `backend/.cache/overpass/` altına yazılır (git'e girmez,
+    30 gün geçerli, `BUILDINGS_DISK_CACHE_DIR=` boş bırakılırsa kapalı); sunucu yeniden başlasa da kullanılır.
+  - Pilot bölge ön yükleme (tek Overpass sorgusu, ~40 sn, ~1 MB): bu dairenin içindeki tıklamalar milisaniyede yanıtlanır,
+    Türkiye'nin geri kalanı normal Overpass sorgusuyla çalışır. `details.source.cache_layer` = `memory` / `disk`.
+    ```powershell
+    .venv\Scripts\python.exe scripts\preload_buildings.py                       # Karabük merkezi, 3000 m
+    .venv\Scripts\python.exe scripts\preload_buildings.py 41.2508 32.6942 2000  # Safranbolu
+    ```
+  - Alternatif yükseklik kaynakları (Aralık 2026 kontrolü): GlobalBuildingAtlas yükseklik katmanı CC BY-NC 4.0
+    (ticari olmayan) ve otomatik sorgu API'si yok; Overture Maps ODbL ama yalnızca S3/Azure GeoParquet, Türkiye için
+    yükseklik kaynağı doğrulanamadı. Entegre edilmedi; bilinmeyen yükseklik `null` kalır.
+  - Atıf: "© OpenStreetMap contributors" (ODbL 1.0).
 - Open-Meteo verisi CC BY 4.0 lisanslıdır; ücretsiz katman ticari olmayan kullanım içindir (10.000 çağrı/gün).

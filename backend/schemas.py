@@ -8,7 +8,7 @@ sozlesmeson.md section 5 exactly. Do NOT rename them without team approval.
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -533,6 +533,208 @@ class SolarResponse(BaseModel):
     solar_radiation: SolarRadiation
     pv_system: PvSystemResult | None = None
     details: SolarDetails
+
+
+# ------------------------------------------------------------------------ /api/buildings
+
+
+class GeoJsonGeometry(BaseModel):
+    type: Literal["Polygon", "MultiPolygon"]
+    coordinates: list[Any] = Field(..., description="RFC 7946: [longitude, latitude]")
+
+
+class LatLon(BaseModel):
+    latitude: float
+    longitude: float
+
+
+HeightSource = Literal[
+    "osm_height_tag", "osm_building_parts", "estimated_from_levels",
+    "estimated_from_nearby_levels", "assumed_default_levels", "unknown",
+]
+
+
+class BuildingHeight(BaseModel):
+    height_m: float | None = Field(
+        None, description="From OSM data only: height=*, building parts, or building:levels x floor height. "
+                          "null when OSM has neither height nor levels")
+    recorded_height_m: float | None = Field(None, description="OSM height=* as recorded (not verified by us)")
+    estimated_height_m: float | None = Field(
+        None, description="Estimate (is_estimated=true): from levels, neighbour median or scenario default")
+    estimated_levels: float | None = Field(
+        None, description="Estimated levels when OSM has no building:levels (neighbour median or default)")
+    height_source: HeightSource
+    height_method: str | None = None
+    is_estimated: bool
+    assumptions: list[str]
+    notes: list[str]
+
+
+class RoofInfo(BaseModel):
+    shape: str | None = None
+    height_m: float | None = None
+    angle_deg: float | None = None
+    direction_deg: float | None = Field(None, description="OSM roof:direction: direction the main roof face looks to")
+    orientation: Literal["along", "across"] | None = None
+    levels: float | None = None
+    source: str = "osm_tags"
+
+
+class BuildingPart(BaseModel):
+    osm_type: str
+    osm_id: int
+    levels: float | None = None
+    min_level: float | None = None
+    height_m: float | None = None
+    height_source: HeightSource
+    is_estimated: bool
+    min_height_m: float | None = None
+    min_height_source: str | None = None
+    roof_shape: str | None = None
+    footprint_area_m2: float
+    geometry: GeoJsonGeometry | None = None
+
+
+class Building(BaseModel):
+    osm_type: Literal["way", "relation"]
+    osm_id: int
+    osm_url: str
+    name: str | None = None
+    building_type: str | None = None
+    geometry: GeoJsonGeometry | None = None
+    geometry_type: Literal["Polygon", "MultiPolygon"]
+    holes: int
+    centroid: LatLon
+    footprint_area_m2: float = Field(..., description="Geodesic footprint area; NOT roof surface area")
+    perimeter_m: float
+    contains_point: bool
+    distance_to_boundary_m: float = Field(..., description="0 when the point is inside")
+    point_to_boundary_m: float = Field(..., description="Distance from the point to the outline, inside or outside")
+    distance_to_centroid_m: float
+    bearing_from_point_deg: float = Field(..., description="From the query point to the centroid, 0 = north")
+    direction_from_point: str
+    footprint_long_axis_bearing_deg: float | None = Field(
+        None, description="Geometric long axis of the footprint (0-180°). Not the roof direction.")
+    levels: float | None = None
+    levels_underground: float | None = None
+    min_level: float | None = None
+    height: BuildingHeight
+    min_height_m: float | None = None
+    min_height_source: str | None = None
+    roof: RoofInfo
+    parts: list[BuildingPart]
+    osm_tags: dict[str, str]
+
+
+class SelectionCandidate(BaseModel):
+    osm_type: str
+    osm_id: int
+    contains_point: bool
+    point_to_boundary_m: float
+    footprint_area_m2: float
+
+
+class NearestBuilding(BaseModel):
+    osm_type: str
+    osm_id: int
+    distance_to_boundary_m: float
+    direction_from_point: str
+
+
+SelectionStatus = Literal[
+    "inside", "on_boundary", "multiple_matches", "outside_near_buildings", "no_buildings_recorded",
+    "selected_by_osm_id", "osm_id_not_found", "osm_id_not_a_building",
+]
+
+
+class BuildingSelection(BaseModel):
+    status: SelectionStatus
+    method: Literal["point_in_polygon", "osm_id"]
+    boundary_tolerance_m: float
+    candidates: list[SelectionCandidate]
+    nearest_building: NearestBuilding | None = None
+    message: str
+
+
+class HeightCounts(BaseModel):
+    with_recorded_height: int
+    with_levels: int
+    height_estimated_from_levels: int
+    height_from_building_parts: int
+    height_unknown: int = Field(..., description="No OSM height, levels or part heights (estimates may exist)")
+    height_estimated_from_nearby_levels: int = 0
+    height_assumed_default: int = 0
+
+
+class AreaContext(BaseModel):
+    classification: Literal["urban", "suburban", "rural", "undetermined"]
+    building_density_per_ha: float | None = None
+    built_up_ratio: float | None = None
+    radius_m: float
+    method: str
+
+
+class BuildingsSummary(BaseModel):
+    radius_m: float
+    total_building_objects: int = Field(..., description="OSM objects tagged building=* within the radius")
+    active_buildings: int
+    valid_geometry: int
+    invalid_geometry: int
+    valid_geometry_ratio: float | None = None
+    excluded_non_active: dict[str, int]
+    heights: HeightCounts
+    recorded_height_ratio: float | None = None
+    levels_ratio: float | None = None
+    building_parts_total: int
+    building_parts_unattached: int
+    nearby_returned: int
+    nearby_truncated: bool
+    nearest_building_distance_m: float | None = None
+    is_complete_inventory: bool = False
+
+
+class InvalidGeometry(BaseModel):
+    osm_type: str
+    osm_id: int
+    reason: str
+
+
+class OverpassInfo(BaseModel):
+    status: Literal["ok", "partial"]
+    source: str
+    server: str
+    osm_base_timestamp: str | None = None
+    retrieved_at_utc: str | None = None
+    from_cache: bool
+    cache_layer: Literal["memory", "disk"] | None = None
+    fetched_center: list[float]
+    fetched_radius_m: float
+    remark: str | None = None
+    element_cap_reached: bool = False
+    failed_attempts: list[dict[str, Any]] = []
+
+
+class BuildingsDetails(BaseModel):
+    selection: BuildingSelection
+    area_context: AreaContext | None = None
+    default_levels: dict[str, float] = {}
+    source: OverpassInfo
+    floor_height_m: float
+    floor_height_source: Literal["default_assumption", "user_assumption"]
+    invalid_geometries: list[InvalidGeometry]
+    field_sources: dict[str, str]
+    units: dict[str, str]
+    notes: list[str]
+    attribution: list[str]
+
+
+class BuildingsResponse(BaseModel):
+    meta: Meta
+    location: Location
+    selected_building: Building | None = None
+    nearby_buildings: list[Building]
+    summary: BuildingsSummary
+    details: BuildingsDetails
 
 
 class HealthResponse(BaseModel):
