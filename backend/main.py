@@ -16,7 +16,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from config import settings
-from routes import air_quality, buildings, environment, health, landuse, location, shadow, solar
+from routes import air_quality, buildings, environment, health, landuse, location, profile, shadow, solar
 from schemas import ErrorBody, ErrorResponse, Meta
 from services.http_client import UpstreamError, create_http_client
 
@@ -88,3 +88,4 @@ app.include_router(solar.router)
 app.include_router(buildings.router)
 app.include_router(shadow.router)
 app.include_router(landuse.router)
+app.include_router(profile.router)
