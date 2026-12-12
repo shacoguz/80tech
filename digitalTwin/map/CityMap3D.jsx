@@ -6,48 +6,21 @@ import {
   getBuildingColorExpression,
   registerBuildingLayer,
 } from '../buildings/BuildingLayer';
-
-// Sözleşme Bölüm 5.1 & 5.4 uyumlu çevrimdışı bölge yedek verisi
-const FALLBACK_ZONES_GEOJSON = {
-  meta: {
-    source: 'SampleData',
-    is_mock: true,
-    is_simulated: false,
-    timestamp: '2026-12-12T17:30:00Z',
-  },
-  type: 'FeatureCollection',
-  features: [
-    {
-      type: 'Feature',
-      properties: {
-        id: 'zone-sogutlucesme',
-        name: 'Söğütlüçeşme Kavşak & E-5 Bağlantısı',
-        latitude: 40.9912,
-        longitude: 29.0375,
-        aqi: 129,
-        temperature_c: 30.4,
-      },
-      geometry: {
-        type: 'Polygon',
-        coordinates: [
-          [
-            [29.0355, 40.9898],
-            [29.0395, 40.9898],
-            [29.0395, 40.9926],
-            [29.0355, 40.9926],
-            [29.0355, 40.9898],
-          ],
-        ],
-      },
-    },
-  ],
-};
+import {
+  ENVIRONMENT_LAYER_OPTIONS,
+  FALLBACK_ENVIRONMENT_GEOJSON,
+  FALLBACK_WIND_CORRIDORS_GEOJSON,
+  getEnvironmentFillColorExpression,
+  registerEnvironmentLayers,
+} from '../environment/EnvironmentLayer';
 
 export function CityMap3D({
-  zonesGeoJson = FALLBACK_ZONES_GEOJSON,
+  zonesGeoJson = FALLBACK_ENVIRONMENT_GEOJSON,
   buildingsGeoJson = FALLBACK_BUILDINGS_GEOJSON,
-  initialCenter = [29.0375, 40.9912],
-  initialZoom = 16.2,
+  windCorridorsGeoJson = FALLBACK_WIND_CORRIDORS_GEOJSON,
+  initialCenter = [29.0365, 40.9898],
+  initialZoom = 15.6,
+  defaultEnvMetric = 'aqi',
   onSelectLocation,
   onSelectBuilding,
 }) {
@@ -55,6 +28,8 @@ export function CityMap3D({
   const mapRef = useRef(null);
   const [selectedZoneId, setSelectedZoneId] = useState(null);
   const [selectedBuildingId, setSelectedBuildingId] = useState(null);
+  const [activeEnvMetric, setActiveEnvMetric] = useState(defaultEnvMetric);
+  const [showWind, setShowWind] = useState(true);
 
   useEffect(() => {
     if (!mapContainerRef.current || mapRef.current) return;
@@ -72,32 +47,26 @@ export function CityMap3D({
     map.addControl(new maplibregl.NavigationControl(), 'top-right');
 
     map.on('load', () => {
-      map.addSource('ecotwin-zones', {
-        type: 'geojson',
-        data: zonesGeoJson,
-      });
+      // 1. Çevresel veri ve rüzgâr koridoru katmanları (en altta)
+      registerEnvironmentLayers(
+        map,
+        zonesGeoJson,
+        windCorridorsGeoJson,
+        activeEnvMetric
+      );
 
-      map.addLayer({
-        id: 'ecotwin-zones-fill',
-        type: 'fill',
-        source: 'ecotwin-zones',
-        paint: {
-          'fill-color': '#f59e0b',
-          'fill-opacity': 0.22,
-        },
-      });
-
+      // 2. Mahalle/Bölge sınır çizgisi
       map.addLayer({
         id: 'ecotwin-zones-outline',
         type: 'line',
-        source: 'ecotwin-zones',
+        source: 'ecotwin-env-zones',
         paint: {
-          'line-color': '#059669',
-          'line-width': 2.5,
+          'line-color': '#10b981',
+          'line-width': 2,
         },
       });
 
-      // 3D Bina katmanını ekle
+      // 3. 3D Bina ekstrüzyon katmanı (üst katmanda)
       registerBuildingLayer(map, buildingsGeoJson, (buildingData) => {
         setSelectedBuildingId(buildingData.id);
         if (onSelectBuilding) {
@@ -105,8 +74,7 @@ export function CityMap3D({
         }
       });
 
-      map.on('click', 'ecotwin-zones-fill', (e) => {
-        // Kullanıcı 3D binaya tıkladıysa mahalle seçimini tetikleme
+      map.on('click', 'ecotwin-env-fill', (e) => {
         const buildingHits = map.queryRenderedFeatures(e.point, {
           layers: ['ecotwin-buildings-3d'],
         });
@@ -124,15 +92,19 @@ export function CityMap3D({
             name: props.name,
             latitude: Number(props.latitude),
             longitude: Number(props.longitude),
+            aqi: Number(props.aqi),
+            temperature_c: Number(props.temperature_c),
+            green_area_pct: Number(props.green_area_pct),
+            solar_radiation_wm2: Number(props.solar_radiation_wm2),
           });
         }
       });
 
-      map.on('mouseenter', 'ecotwin-zones-fill', () => {
+      map.on('mouseenter', 'ecotwin-env-fill', () => {
         map.getCanvas().style.cursor = 'pointer';
       });
 
-      map.on('mouseleave', 'ecotwin-zones-fill', () => {
+      map.on('mouseleave', 'ecotwin-env-fill', () => {
         map.getCanvas().style.cursor = '';
       });
     });
@@ -149,8 +121,8 @@ export function CityMap3D({
     const map = mapRef.current;
     if (!map || !map.isStyleLoaded()) return;
 
-    const zoneSource = map.getSource('ecotwin-zones');
-    if (zoneSource) zoneSource.setData(zonesGeoJson);
+    const envSource = map.getSource('ecotwin-env-zones');
+    if (envSource) envSource.setData(zonesGeoJson);
   }, [zonesGeoJson]);
 
   useEffect(() => {
@@ -163,13 +135,43 @@ export function CityMap3D({
 
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !map.getLayer('ecotwin-zones-fill')) return;
+    if (!map || !map.isStyleLoaded()) return;
 
-    map.setPaintProperty('ecotwin-zones-fill', 'fill-color', [
+    const windSource = map.getSource('ecotwin-wind-corridors');
+    if (windSource) windSource.setData(windCorridorsGeoJson);
+  }, [windCorridorsGeoJson]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !map.getLayer('ecotwin-env-fill')) return;
+
+    map.setPaintProperty(
+      'ecotwin-env-fill',
+      'fill-color',
+      getEnvironmentFillColorExpression(activeEnvMetric)
+    );
+  }, [activeEnvMetric]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !map.getLayer('ecotwin-wind-lines')) return;
+
+    const visibility = showWind ? 'visible' : 'none';
+    map.setLayoutProperty('ecotwin-wind-lines', 'visibility', visibility);
+    if (map.getLayer('ecotwin-wind-labels')) {
+      map.setLayoutProperty('ecotwin-wind-labels', 'visibility', visibility);
+    }
+  }, [showWind]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !map.getLayer('ecotwin-zones-outline')) return;
+
+    map.setPaintProperty('ecotwin-zones-outline', 'line-width', [
       'case',
       ['==', ['get', 'id'], selectedZoneId || ''],
-      '#10b981',
-      '#f59e0b',
+      4,
+      2,
     ]);
   }, [selectedZoneId]);
 
@@ -185,11 +187,44 @@ export function CityMap3D({
   }, [selectedBuildingId]);
 
   const isMockActive =
-    zonesGeoJson?.meta?.is_mock || buildingsGeoJson?.meta?.is_mock;
+    zonesGeoJson?.meta?.is_mock ||
+    buildingsGeoJson?.meta?.is_mock ||
+    windCorridorsGeoJson?.meta?.is_mock;
 
   return (
     <div className="relative w-full h-full min-h-[500px] rounded-xl overflow-hidden border border-slate-700">
       <div ref={mapContainerRef} className="w-full h-full" />
+
+      {/* Harita Üstü Çevresel Katman Seçici */}
+      <div className="absolute top-3 left-3 z-10 flex flex-wrap items-center gap-1.5 bg-slate-900/90 backdrop-blur-sm p-2 rounded-lg border border-slate-700">
+        {ENVIRONMENT_LAYER_OPTIONS.map((option) => (
+          <button
+            key={option.id}
+            type="button"
+            onClick={() => setActiveEnvMetric(option.id)}
+            className={`px-2.5 py-1 text-xs font-medium rounded transition-colors ${
+              activeEnvMetric === option.id
+                ? 'bg-emerald-600 text-white'
+                : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+            }`}
+          >
+            {option.label}
+          </button>
+        ))}
+
+        <button
+          type="button"
+          onClick={() => setShowWind((prev) => !prev)}
+          className={`px-2.5 py-1 text-xs font-medium rounded border transition-colors ${
+            showWind
+              ? 'bg-sky-900/80 text-sky-200 border-sky-600'
+              : 'bg-slate-800 text-slate-400 border-slate-700'
+          }`}
+        >
+          Rüzgâr Koridoru: {showWind ? 'Açık' : 'Kapalı'}
+        </button>
+      </div>
+
       {isMockActive && (
         <span className="absolute bottom-3 left-3 bg-amber-950/90 text-amber-200 text-xs px-2.5 py-1 rounded border border-amber-700">
           Mock Veri Aktif (SampleData)
