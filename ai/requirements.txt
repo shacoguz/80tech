@@ -1,0 +1,11 @@
+# EcoTwin AI - AI Modülü Bağımlılıkları
+# Sayısal ve veri analizi (analyzer.py, predictor.py)
+numpy>=1.26.0,<3.0.0
+pandas>=2.2.0,<3.0.0
+
+# Ortam değişkenleri (.env üzerinden API anahtarları için)
+python-dotenv>=1.0.1,<2.0.0
+
+# LLM API istemcileri (recommendations.py, assistant.py - kullanılan sağlayıcı tutulabilir)
+google-genai>=1.0.0
+openai>=1.50.0
