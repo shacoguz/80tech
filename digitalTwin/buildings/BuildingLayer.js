@@ -1,23 +1,26 @@
-// Karabük pilot binaları (/api/buildings bağlanana kadar yedek veri)
+// Çok parçalı mimari detaylara sahip Karabük pilot yapıları (/api/buildings bağlanana kadar yedek veri)
 export const FALLBACK_BUILDINGS_GEOJSON = {
   meta: {
     source: 'SampleData',
     is_mock: true,
     is_simulated: false,
-    timestamp: '2026-12-12T20:00:00Z',
+    timestamp: '2026-12-12T20:15:00Z',
   },
   type: 'FeatureCollection',
   features: [
+    // 1. Karabük Üniversitesi Mühendislik Kompleksi (Ana Blok + Üst Teras + Cam Atriyum Kubbesi)
     {
       type: 'Feature',
       properties: {
         id: 'bldg-karabuk-01',
         zone_id: 'zone-karabuk-universite',
-        name: 'Karabük Üniversitesi Mühendislik Bloğu',
-        height_m: 24,
-        rooftop_area_m2: 2200,
-        solar_suitability_score: 92,
-        estimated_capacity_kwp: 330,
+        name: 'Karabük Üniversitesi Mühendislik Kompleksi',
+        arch_part: 'body',
+        base_m: 2,
+        height_m: 22,
+        rooftop_area_m2: 2450,
+        solar_suitability_score: 94,
+        estimated_capacity_kwp: 368,
         latitude: 41.2138,
         longitude: 32.6542,
       },
@@ -25,11 +28,11 @@ export const FALLBACK_BUILDINGS_GEOJSON = {
         type: 'Polygon',
         coordinates: [
           [
-            [32.6537, 41.2135],
-            [32.6547, 41.2135],
-            [32.6547, 41.2141],
-            [32.6537, 41.2141],
-            [32.6537, 41.2135],
+            [32.6536, 41.2134],
+            [32.6548, 41.2134],
+            [32.6548, 41.2142],
+            [32.6536, 41.2142],
+            [32.6536, 41.2134],
           ],
         ],
       },
@@ -37,13 +40,75 @@ export const FALLBACK_BUILDINGS_GEOJSON = {
     {
       type: 'Feature',
       properties: {
+        id: 'bldg-karabuk-01-penthouse',
+        parent_id: 'bldg-karabuk-01',
+        zone_id: 'zone-karabuk-universite',
+        name: 'KBÜ Mühendislik Araştırma Kulesi',
+        arch_part: 'tower',
+        base_m: 22,
+        height_m: 28,
+        rooftop_area_m2: 920,
+        solar_suitability_score: 94,
+        estimated_capacity_kwp: 368,
+        latitude: 41.2138,
+        longitude: 32.6542,
+      },
+      geometry: {
+        type: 'Polygon',
+        coordinates: [
+          [
+            [32.6539, 41.2136],
+            [32.6545, 41.2136],
+            [32.6545, 41.2140],
+            [32.6539, 41.2140],
+            [32.6539, 41.2136],
+          ],
+        ],
+      },
+    },
+    {
+      type: 'Feature',
+      properties: {
+        id: 'bldg-karabuk-01-skylight',
+        parent_id: 'bldg-karabuk-01',
+        zone_id: 'zone-karabuk-universite',
+        name: 'KBÜ Cam Atriyum Feneri',
+        arch_part: 'skylight',
+        base_m: 28,
+        height_m: 30.5,
+        rooftop_area_m2: 320,
+        solar_suitability_score: 94,
+        estimated_capacity_kwp: 368,
+        latitude: 41.2138,
+        longitude: 32.6542,
+      },
+      geometry: {
+        type: 'Polygon',
+        coordinates: [
+          [
+            [32.65405, 41.2137],
+            [32.65435, 41.2137],
+            [32.65435, 41.2139],
+            [32.65405, 41.2139],
+            [32.65405, 41.2137],
+          ],
+        ],
+      },
+    },
+
+    // 2. Yenişehir Ticaret ve Kültür Kulesi (Podyum + Cam Kule + Çatı Asansör Dairesi)
+    {
+      type: 'Feature',
+      properties: {
         id: 'bldg-karabuk-02',
         zone_id: 'zone-karabuk-merkez',
-        name: 'Yenişehir Ticaret ve Kültür Merkezi',
-        height_m: 28,
-        rooftop_area_m2: 1650,
-        solar_suitability_score: 85,
-        estimated_capacity_kwp: 248,
+        name: 'Yenişehir Ticaret ve Kültür Kulesi',
+        arch_part: 'body',
+        base_m: 2,
+        height_m: 16,
+        rooftop_area_m2: 1850,
+        solar_suitability_score: 88,
+        estimated_capacity_kwp: 278,
         latitude: 41.2062,
         longitude: 32.6335,
       },
@@ -51,11 +116,11 @@ export const FALLBACK_BUILDINGS_GEOJSON = {
         type: 'Polygon',
         coordinates: [
           [
-            [32.6331, 41.2059],
-            [32.6339, 41.2059],
-            [32.6339, 41.2065],
-            [32.6331, 41.2065],
-            [32.6331, 41.2059],
+            [32.6330, 41.2058],
+            [32.6340, 41.2058],
+            [32.6340, 41.2066],
+            [32.6330, 41.2066],
+            [32.6330, 41.2058],
           ],
         ],
       },
@@ -63,13 +128,75 @@ export const FALLBACK_BUILDINGS_GEOJSON = {
     {
       type: 'Feature',
       properties: {
+        id: 'bldg-karabuk-02-tower',
+        parent_id: 'bldg-karabuk-02',
+        zone_id: 'zone-karabuk-merkez',
+        name: 'Yenişehir Cam Ofis Kulesi',
+        arch_part: 'tower',
+        base_m: 16,
+        height_m: 34,
+        rooftop_area_m2: 780,
+        solar_suitability_score: 88,
+        estimated_capacity_kwp: 278,
+        latitude: 41.2062,
+        longitude: 32.6335,
+      },
+      geometry: {
+        type: 'Polygon',
+        coordinates: [
+          [
+            [32.63325, 41.2060],
+            [32.63375, 41.2060],
+            [32.63375, 41.2064],
+            [32.63325, 41.2064],
+            [32.63325, 41.2060],
+          ],
+        ],
+      },
+    },
+    {
+      type: 'Feature',
+      properties: {
+        id: 'bldg-karabuk-02-hvac',
+        parent_id: 'bldg-karabuk-02',
+        zone_id: 'zone-karabuk-merkez',
+        name: 'Çatı Teknik ve Asansör Kulesi',
+        arch_part: 'hvac',
+        base_m: 34,
+        height_m: 37,
+        rooftop_area_m2: 180,
+        solar_suitability_score: 88,
+        estimated_capacity_kwp: 278,
+        latitude: 41.2062,
+        longitude: 32.6335,
+      },
+      geometry: {
+        type: 'Polygon',
+        coordinates: [
+          [
+            [32.6334, 41.20612],
+            [32.6336, 41.20612],
+            [32.6336, 41.20628],
+            [32.6334, 41.20628],
+            [32.6334, 41.20612],
+          ],
+        ],
+      },
+    },
+
+    // 3. Kardemir Sanayi Yönetim ve Enerji Tesisi (Ana Hangar + Gözlem Kulesi)
+    {
+      type: 'Feature',
+      properties: {
         id: 'bldg-karabuk-03',
         zone_id: 'zone-karabuk-sanayi',
         name: 'Kardemir Sanayi Yönetim ve Hangar Alanı',
+        arch_part: 'body',
+        base_m: 2,
         height_m: 18,
-        rooftop_area_m2: 3400,
-        solar_suitability_score: 89,
-        estimated_capacity_kwp: 510,
+        rooftop_area_m2: 3600,
+        solar_suitability_score: 91,
+        estimated_capacity_kwp: 540,
         latitude: 41.1932,
         longitude: 32.6218,
       },
@@ -77,11 +204,40 @@ export const FALLBACK_BUILDINGS_GEOJSON = {
         type: 'Polygon',
         coordinates: [
           [
-            [32.6212, 41.1928],
-            [32.6224, 41.1928],
-            [32.6224, 41.1936],
-            [32.6212, 41.1936],
-            [32.6212, 41.1928],
+            [32.6211, 41.1927],
+            [32.6225, 41.1927],
+            [32.6225, 41.1937],
+            [32.6211, 41.1937],
+            [32.6211, 41.1927],
+          ],
+        ],
+      },
+    },
+    {
+      type: 'Feature',
+      properties: {
+        id: 'bldg-karabuk-03-monitor',
+        parent_id: 'bldg-karabuk-03',
+        zone_id: 'zone-karabuk-sanayi',
+        name: 'Kardemir Çatı Işıklık ve Enerji Kulesi',
+        arch_part: 'skylight',
+        base_m: 18,
+        height_m: 22.5,
+        rooftop_area_m2: 950,
+        solar_suitability_score: 91,
+        estimated_capacity_kwp: 540,
+        latitude: 41.1932,
+        longitude: 32.6218,
+      },
+      geometry: {
+        type: 'Polygon',
+        coordinates: [
+          [
+            [32.6214, 41.1930],
+            [32.6222, 41.1930],
+            [32.6222, 41.1934],
+            [32.6214, 41.1934],
+            [32.6214, 41.1930],
           ],
         ],
       },
@@ -94,11 +250,15 @@ export function getBuildingColorExpression(selectedBuildingId) {
     'case',
     ['==', ['get', 'id'], selectedBuildingId || ''],
     '#06b6d4',
+    ['==', ['get', 'arch_part'], 'skylight'],
+    '#38bdf8',
+    ['==', ['get', 'arch_part'], 'hvac'],
+    '#475569',
+    ['>=', ['get', 'solar_suitability_score'], 90],
+    '#10b981',
     ['>=', ['get', 'solar_suitability_score'], 80],
     '#22c55e',
-    ['>=', ['get', 'solar_suitability_score'], 60],
     '#eab308',
-    '#cbd5e1',
   ];
 }
 
@@ -110,22 +270,38 @@ export function registerBuildingLayer(map, buildingsGeoJson, onSelectBuilding) {
     });
   }
 
-  // 1. Bina taş kaide / subasman katmanı
+  // 1. Zemin gölgesi (Ambient Occlusion)
+  if (!map.getLayer('ecotwin-buildings-shadow')) {
+    map.addLayer({
+      id: 'ecotwin-buildings-shadow',
+      type: 'fill',
+      source: 'ecotwin-buildings',
+      filter: ['==', ['coalesce', ['get', 'arch_part'], 'body'], 'body'],
+      paint: {
+        'fill-color': '#020617',
+        'fill-opacity': 0.45,
+        'fill-translate': [5, 5],
+      },
+    });
+  }
+
+  // 2. Granit taş kaide / subasman
   if (!map.getLayer('ecotwin-buildings-plinth')) {
     map.addLayer({
       id: 'ecotwin-buildings-plinth',
       type: 'fill-extrusion',
       source: 'ecotwin-buildings',
+      filter: ['==', ['coalesce', ['get', 'arch_part'], 'body'], 'body'],
       paint: {
         'fill-extrusion-color': '#1e293b',
         'fill-extrusion-base': 0,
         'fill-extrusion-height': 2,
-        'fill-extrusion-opacity': 0.95,
+        'fill-extrusion-opacity': 0.96,
       },
     });
   }
 
-  // 2. Ana 3D bina gövdesi
+  // 3. Ana 3D çok parçalı mimari gövde ve kuleler
   if (!map.getLayer('ecotwin-buildings-3d')) {
     map.addLayer({
       id: 'ecotwin-buildings-3d',
@@ -133,25 +309,26 @@ export function registerBuildingLayer(map, buildingsGeoJson, onSelectBuilding) {
       source: 'ecotwin-buildings',
       paint: {
         'fill-extrusion-color': getBuildingColorExpression(null),
-        'fill-extrusion-base': 2,
+        'fill-extrusion-base': ['coalesce', ['get', 'base_m'], 2],
         'fill-extrusion-height': ['get', 'height_m'],
         'fill-extrusion-vertical-gradient': true,
-        'fill-extrusion-opacity': 0.92,
+        'fill-extrusion-opacity': 0.94,
       },
     });
   }
 
-  // 3. Çatı parapet / çatı tacı detayı
+  // 4. Çatı parapet tacı
   if (!map.getLayer('ecotwin-buildings-roof')) {
     map.addLayer({
       id: 'ecotwin-buildings-roof',
       type: 'fill-extrusion',
       source: 'ecotwin-buildings',
+      filter: ['!=', ['coalesce', ['get', 'arch_part'], 'body'], 'skylight'],
       paint: {
         'fill-extrusion-color': '#334155',
         'fill-extrusion-base': ['get', 'height_m'],
-        'fill-extrusion-height': ['+', ['get', 'height_m'], 0.7],
-        'fill-extrusion-opacity': 0.95,
+        'fill-extrusion-height': ['+', ['get', 'height_m'], 0.6],
+        'fill-extrusion-opacity': 0.96,
       },
     });
   }
@@ -163,7 +340,7 @@ export function registerBuildingLayer(map, buildingsGeoJson, onSelectBuilding) {
     const props = feature.properties;
     if (onSelectBuilding) {
       onSelectBuilding({
-        id: props.id,
+        id: props.parent_id || props.id,
         zone_id: props.zone_id,
         name: props.name,
         height_m: Number(props.height_m),

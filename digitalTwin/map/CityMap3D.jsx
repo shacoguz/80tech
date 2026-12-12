@@ -7,6 +7,7 @@ import {
   getBuildingColorExpression,
   registerBuildingLayer,
 } from '../buildings/BuildingLayer';
+import { registerBuildingTextures } from '../buildings/BuildingTextures';
 import {
   calculateWindBearingDeg,
   ENVIRONMENT_LAYER_OPTIONS,
@@ -26,10 +27,18 @@ import {
 
 setWorkerUrl(workerUrl);
 
-// Beyaz karo oluşumunu engelleyen (maxzoom: 17) uydu + 3 katmanlı detaylı 3D ev/bina stili
+const OSM_BUILDING_INTERACTIVE_LAYERS = [
+  'osm-bldg-house-body',
+  'osm-bldg-apt-body',
+  'osm-bldg-tower-body',
+  'osm-bldg-roof-terracotta',
+  'osm-bldg-roof-slate',
+];
+
+// Ultra detaylı prosedürel cephe + kiremit/arduvaz çatı + gölgeli 3D şehir stili
 const GLOBE_SATELLITE_3D_STYLE = {
   version: 8,
-  name: 'EcoTwin 3D Globe & Detailed Buildings',
+  name: 'EcoTwin Ultra-Detailed 3D City',
   glyphs: 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf',
   sources: {
     'esri-satellite': {
@@ -38,7 +47,7 @@ const GLOBE_SATELLITE_3D_STYLE = {
         'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
       ],
       tileSize: 256,
-      maxzoom: 17, // Yakınlaştırmada beyaz "no data" karosu yerine mevcut uyduyu pürüzsüz büyütür
+      maxzoom: 17,
       attribution: 'Esri World Imagery',
     },
     openfreemap: {
@@ -56,15 +65,13 @@ const GLOBE_SATELLITE_3D_STYLE = {
     },
   },
   layers: [
-    // 0. Uydu yüklenirken bile beyaz flash oluşmasını önleyen koyu arazi zemini
     {
       id: 'base-ground-fallback',
       type: 'background',
       paint: {
-        'background-color': '#1e293b',
+        'background-color': '#0f172a',
       },
     },
-    // 1. Uydu görüntüsü
     {
       id: 'satellite-base',
       type: 'raster',
@@ -73,9 +80,11 @@ const GLOBE_SATELLITE_3D_STYLE = {
       maxzoom: 22,
       paint: {
         'raster-fade-duration': 150,
+        'raster-contrast': 0.12,
+        'raster-saturation': 0.14,
+        'raster-brightness-max': 0.94,
       },
     },
-    // 2. Yeşil alan / park dokusu vurgusu
     {
       id: 'osm-park-overlay',
       type: 'fill',
@@ -85,10 +94,9 @@ const GLOBE_SATELLITE_3D_STYLE = {
       filter: ['in', ['get', 'class'], ['literal', ['wood', 'grass', 'park']]],
       paint: {
         'fill-color': '#15803d',
-        'fill-opacity': 0.16,
+        'fill-opacity': 0.18,
       },
     },
-    // 3. Su yüzeyleri
     {
       id: 'osm-water-overlay',
       type: 'fill',
@@ -96,10 +104,9 @@ const GLOBE_SATELLITE_3D_STYLE = {
       'source-layer': 'water',
       paint: {
         'fill-color': '#0284c7',
-        'fill-opacity': 0.25,
+        'fill-opacity': 0.28,
       },
     },
-    // 4. Yol ağı (yüksek zoomda beyaz boşluk hissini tamamen kaldırır)
     {
       id: 'osm-roads-casing',
       type: 'line',
@@ -107,8 +114,8 @@ const GLOBE_SATELLITE_3D_STYLE = {
       'source-layer': 'transportation',
       minzoom: 12,
       paint: {
-        'line-color': 'rgba(15, 23, 42, 0.65)',
-        'line-width': ['interpolate', ['linear'], ['zoom'], 12, 1.5, 18, 10],
+        'line-color': 'rgba(2, 6, 23, 0.72)',
+        'line-width': ['interpolate', ['linear'], ['zoom'], 12, 1.6, 18, 11],
       },
     },
     {
@@ -118,87 +125,200 @@ const GLOBE_SATELLITE_3D_STYLE = {
       'source-layer': 'transportation',
       minzoom: 12,
       paint: {
-        'line-color': 'rgba(226, 232, 240, 0.45)',
-        'line-width': ['interpolate', ['linear'], ['zoom'], 12, 0.8, 18, 7],
+        'line-color': 'rgba(226, 232, 240, 0.48)',
+        'line-width': ['interpolate', ['linear'], ['zoom'], 12, 0.8, 18, 7.5],
       },
     },
-    // 5A. Detaylı 3D Ev & Bina Katmanı - Taş/Beton Subasman (Kaide)
+
+    // KATMAN A: Bina Zemin Gölgeleri (Ambient Occlusion - Binaların yere oturmasını sağlar)
     {
-      id: 'osm-3d-buildings-plinth',
+      id: 'osm-bldg-ground-shadow',
+      type: 'fill',
+      source: 'openfreemap',
+      'source-layer': 'building',
+      minzoom: 14,
+      filter: ['!=', ['get', 'hide_3d'], true],
+      paint: {
+        'fill-color': '#020617',
+        'fill-opacity': 0.42,
+        'fill-translate': [4, 4],
+      },
+    },
+
+    // KATMAN B: Taş Subasman / Zemin Kaidesi (0 - 1.5m)
+    {
+      id: 'osm-bldg-plinth',
       type: 'fill-extrusion',
       source: 'openfreemap',
       'source-layer': 'building',
       minzoom: 14,
       filter: ['!=', ['get', 'hide_3d'], true],
       paint: {
-        'fill-extrusion-color': '#334155',
+        'fill-extrusion-color': '#1e293b',
         'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0],
         'fill-extrusion-height': [
           '+',
           ['coalesce', ['get', 'render_min_height'], 0],
-          1.6,
+          1.5,
         ],
-        'fill-extrusion-opacity': 0.95,
+        'fill-extrusion-opacity': 0.96,
       },
     },
-    // 5B. Detaylı 3D Ev & Bina Katmanı - Cephe Duvarları (Kat yüksekliğine göre mimari tonlar)
+
+    // KATMAN C: Çok Katlı Binalar İçin Zemin Kat Ticari Vitrin / Kolon Bandı (1.5m - 4.2m)
     {
-      id: 'osm-3d-buildings-detailed',
+      id: 'osm-bldg-storefront',
+      type: 'fill-extrusion',
+      source: 'openfreemap',
+      'source-layer': 'building',
+      minzoom: 14.5,
+      filter: [
+        'all',
+        ['!=', ['get', 'hide_3d'], true],
+        ['>', ['coalesce', ['get', 'render_height'], 8], 11],
+      ],
+      paint: {
+        'fill-extrusion-pattern': 'storefront-day',
+        'fill-extrusion-base': [
+          '+',
+          ['coalesce', ['get', 'render_min_height'], 0],
+          1.5,
+        ],
+        'fill-extrusion-height': [
+          '+',
+          ['coalesce', ['get', 'render_min_height'], 0],
+          4.2,
+        ],
+        'fill-extrusion-vertical-gradient': true,
+        'fill-extrusion-opacity': 0.96,
+      },
+    },
+
+    // KATMAN D1: Müstakil ve Alçak Evler (<= 11m) - Sıvalı & Ahşap Pervazlı Pencere Dokusu
+    {
+      id: 'osm-bldg-house-body',
       type: 'fill-extrusion',
       source: 'openfreemap',
       'source-layer': 'building',
       minzoom: 13.5,
-      filter: ['!=', ['get', 'hide_3d'], true],
+      filter: [
+        'all',
+        ['!=', ['get', 'hide_3d'], true],
+        ['<=', ['coalesce', ['get', 'render_height'], 8], 11],
+      ],
       paint: {
-        'fill-extrusion-color': [
-          'step',
-          ['coalesce', ['get', 'render_height'], 8],
-          '#f1e8d9', // Müstakil / alçak evler (<= 10m): Sıcak krem sıva
-          11,
-          '#e2e8f0', // Orta katlı apartmanlar (11-22m): Açık taş gri
-          23,
-          '#cbd5e1', // Yüksek binalar (23-38m): Modern beton/cam gri
-          39,
-          '#bae6fd', // Kule / ticari bloklar (> 38m): Cam cephe mavi-gri
-        ],
+        'fill-extrusion-pattern': 'facade-house-day',
         'fill-extrusion-base': [
           '+',
           ['coalesce', ['get', 'render_min_height'], 0],
           1.4,
         ],
-        'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 8],
+        'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 7.5],
         'fill-extrusion-vertical-gradient': true,
-        'fill-extrusion-opacity': 0.94,
+        'fill-extrusion-opacity': 0.96,
       },
     },
-    // 5C. Detaylı 3D Ev & Bina Katmanı - Kiremit & Arduvaz Çatı Kaplaması
+
+    // KATMAN D2: Orta Katlı Apartmanlar (12m - 24m) - Balkonlu Beton & Pencere Izgarası
     {
-      id: 'osm-3d-buildings-roofs',
+      id: 'osm-bldg-apt-body',
+      type: 'fill-extrusion',
+      source: 'openfreemap',
+      'source-layer': 'building',
+      minzoom: 13.5,
+      filter: [
+        'all',
+        ['!=', ['get', 'hide_3d'], true],
+        ['>', ['coalesce', ['get', 'render_height'], 8], 11],
+        ['<=', ['coalesce', ['get', 'render_height'], 8], 24],
+      ],
+      paint: {
+        'fill-extrusion-pattern': 'facade-apt-day',
+        'fill-extrusion-base': [
+          '+',
+          ['coalesce', ['get', 'render_min_height'], 0],
+          4.1,
+        ],
+        'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 15],
+        'fill-extrusion-vertical-gradient': true,
+        'fill-extrusion-opacity': 0.96,
+      },
+    },
+
+    // KATMAN D3: Yüksek Yapılar ve Ticari Bloklar (> 24m) - Cam Giydirme Cephe (Curtain Wall)
+    {
+      id: 'osm-bldg-tower-body',
+      type: 'fill-extrusion',
+      source: 'openfreemap',
+      'source-layer': 'building',
+      minzoom: 13.5,
+      filter: [
+        'all',
+        ['!=', ['get', 'hide_3d'], true],
+        ['>', ['coalesce', ['get', 'render_height'], 8], 24],
+      ],
+      paint: {
+        'fill-extrusion-pattern': 'facade-tower-day',
+        'fill-extrusion-base': [
+          '+',
+          ['coalesce', ['get', 'render_min_height'], 0],
+          4.1,
+        ],
+        'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 28],
+        'fill-extrusion-vertical-gradient': true,
+        'fill-extrusion-opacity': 0.96,
+      },
+    },
+
+    // KATMAN E1: Ev ve Apartman Çatıları (<= 20m) - Oluklu Kiremit Çatı Dokusu
+    {
+      id: 'osm-bldg-roof-terracotta',
       type: 'fill-extrusion',
       source: 'openfreemap',
       'source-layer': 'building',
       minzoom: 14,
-      filter: ['!=', ['get', 'hide_3d'], true],
+      filter: [
+        'all',
+        ['!=', ['get', 'hide_3d'], true],
+        ['<=', ['coalesce', ['get', 'render_height'], 8], 20],
+      ],
       paint: {
-        'fill-extrusion-color': [
-          'step',
-          ['coalesce', ['get', 'render_height'], 8],
-          '#9a3412', // Evler (<= 14m): Geleneksel kiremit çatı
-          15,
-          '#7c2d12', // Orta apartmanlar (15-24m): Koyu kiremit/ahşap çatı
-          25,
-          '#475569', // Yüksek binalar (> 24m): Modern arduvaz/teras çatı
-        ],
-        'fill-extrusion-base': ['coalesce', ['get', 'render_height'], 8],
+        'fill-extrusion-pattern': 'roof-terracotta',
+        'fill-extrusion-base': ['coalesce', ['get', 'render_height'], 7.5],
         'fill-extrusion-height': [
           '+',
-          ['coalesce', ['get', 'render_height'], 8],
-          0.85,
+          ['coalesce', ['get', 'render_height'], 7.5],
+          0.95,
         ],
-        'fill-extrusion-opacity': 0.96,
+        'fill-extrusion-opacity': 0.98,
       },
     },
-    // 6. Yerleşim ve mahalle isimleri
+
+    // KATMAN E2: Yüksek Bina Çatıları (> 20m) - Kenetli Arduvaz / Teras Çatı Dokusu
+    {
+      id: 'osm-bldg-roof-slate',
+      type: 'fill-extrusion',
+      source: 'openfreemap',
+      'source-layer': 'building',
+      minzoom: 14,
+      filter: [
+        'all',
+        ['!=', ['get', 'hide_3d'], true],
+        ['>', ['coalesce', ['get', 'render_height'], 8], 20],
+      ],
+      paint: {
+        'fill-extrusion-pattern': 'roof-slate',
+        'fill-extrusion-base': ['coalesce', ['get', 'render_height'], 24],
+        'fill-extrusion-height': [
+          '+',
+          ['coalesce', ['get', 'render_height'], 24],
+          0.85,
+        ],
+        'fill-extrusion-opacity': 0.98,
+      },
+    },
+
+    // Yerleşim ve mahalle etiketleri
     {
       id: 'osm-place-labels',
       type: 'symbol',
@@ -212,11 +332,11 @@ const GLOBE_SATELLITE_3D_STYLE = {
       },
       paint: {
         'text-color': '#f8fafc',
-        'text-halo-color': 'rgba(2, 6, 23, 0.9)',
+        'text-halo-color': 'rgba(2, 6, 23, 0.92)',
         'text-halo-width': 1.6,
       },
     },
-    // 7. Cadde ve sokak isimleri
+    // Cadde ve sokak isimleri
     {
       id: 'osm-road-labels',
       type: 'symbol',
@@ -271,7 +391,7 @@ export function CityMap3D({
   windCorridorsGeoJson = FALLBACK_WIND_CORRIDORS_GEOJSON,
   interventionsGeoJson = FALLBACK_INTERVENTIONS_GEOJSON,
   initialCenter = [32.6380, 41.2065],
-  initialZoom = 15.2,
+  initialZoom = 15.6,
   defaultEnvMetric = 'aqi',
   isSimulated,
   onSimulationModeChange,
@@ -290,7 +410,8 @@ export function CityMap3D({
   const [selectedBuildingId, setSelectedBuildingId] = useState(null);
   const [activeEnvMetric, setActiveEnvMetric] = useState(defaultEnvMetric);
   const [showWind, setShowWind] = useState(true);
-  const [terrainEnabled, setTerrainEnabled] = useState(false); // Kesilmeyi önlemek için şehir modunda varsayılan kapalı
+  const [terrainEnabled, setTerrainEnabled] = useState(false);
+  const [isNightMode, setIsNightMode] = useState(false);
   const [simulationMode, setSimulationMode] = useState(Boolean(isSimulated));
   const [interventionFilter, setInterventionFilter] = useState('all');
   const [activeTool, setActiveTool] = useState('select');
@@ -326,6 +447,38 @@ export function CityMap3D({
     }
   }, [isSimulated]);
 
+  // Gündüz / Gece Şehir Işıkları geçişi
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !map.isStyleLoaded()) return;
+
+    const suffix = isNightMode ? 'night' : 'day';
+    if (map.getLayer('osm-bldg-storefront')) {
+      map.setPaintProperty('osm-bldg-storefront', 'fill-extrusion-pattern', `storefront-${suffix}`);
+    }
+    if (map.getLayer('osm-bldg-house-body')) {
+      map.setPaintProperty('osm-bldg-house-body', 'fill-extrusion-pattern', `facade-house-${suffix}`);
+    }
+    if (map.getLayer('osm-bldg-apt-body')) {
+      map.setPaintProperty('osm-bldg-apt-body', 'fill-extrusion-pattern', `facade-apt-${suffix}`);
+    }
+    if (map.getLayer('osm-bldg-tower-body')) {
+      map.setPaintProperty('osm-bldg-tower-body', 'fill-extrusion-pattern', `facade-tower-${suffix}`);
+    }
+    if (map.getLayer('satellite-base')) {
+      map.setPaintProperty('satellite-base', 'raster-brightness-max', isNightMode ? 0.34 : 0.94);
+    }
+
+    try {
+      map.setLight({
+        anchor: 'viewport',
+        color: isNightMode ? '#93c5fd' : '#fff7ed',
+        intensity: isNightMode ? 0.32 : 0.65,
+        position: [1.4, 140, 35],
+      });
+    } catch (_) {}
+  }, [isNightMode]);
+
   const handleToggleSimulation = () => {
     setSimulationMode((prev) => {
       const next = !prev;
@@ -354,9 +507,9 @@ export function CityMap3D({
     if (!mapRef.current) return;
     mapRef.current.flyTo({
       center: [32.6380, 41.2065],
-      zoom: 15.6,
-      pitch: 50,
-      bearing: -15,
+      zoom: 16.2,
+      pitch: 54,
+      bearing: -22,
       duration: 1600,
     });
   };
@@ -416,10 +569,10 @@ export function CityMap3D({
         center: initialCenter,
         zoom: initialZoom,
         minZoom: 1.5,
-        maxZoom: 18.5, // Beyaz karo ve yakın plan kesilmesini engeller
-        maxPitch: 55,
-        pitch: 50,
-        bearing: -15,
+        maxZoom: 18.5,
+        maxPitch: 56,
+        pitch: 54,
+        bearing: -22,
         antialias: true,
       });
     } catch (err) {
@@ -429,12 +582,18 @@ export function CityMap3D({
 
     map.addControl(new NavigationControl({ visualizePitch: true }), 'top-right');
 
+    // Prosedürel mimari dokuları stil yüklenmeden hemen önce kaydet
+    registerBuildingTextures(map);
+
+    map.on('styleimagemissing', () => {
+      registerBuildingTextures(map);
+    });
+
     map.on('error', (e) => {
       const msg = e?.error?.message;
       if (msg) setMapError(msg);
     });
 
-    // Yakınlaşırken kesilmeyi önlemek için projeksiyonu mesafeye göre otomatik uyarla
     map.on('zoom', () => {
       const currentZoom = map.getZoom();
       try {
@@ -448,6 +607,8 @@ export function CityMap3D({
     });
 
     map.on('style.load', () => {
+      registerBuildingTextures(map);
+
       try {
         map.setProjection({
           type: initialZoom < 6 ? 'globe' : 'mercator',
@@ -468,9 +629,9 @@ export function CityMap3D({
       try {
         map.setLight({
           anchor: 'viewport',
-          color: '#ffffff',
-          intensity: 0.55,
-          position: [1.5, 210, 45],
+          color: '#fff7ed',
+          intensity: 0.65,
+          position: [1.4, 140, 35],
         });
       } catch (_) {}
     });
@@ -513,16 +674,17 @@ export function CityMap3D({
         }
       );
 
-      map.on('mouseenter', 'osm-3d-buildings-detailed', () => {
-        if (activeToolRef.current === 'select') {
-          map.getCanvas().style.cursor = 'pointer';
-        }
-      });
-
-      map.on('mouseleave', 'osm-3d-buildings-detailed', () => {
-        if (activeToolRef.current === 'select') {
-          map.getCanvas().style.cursor = '';
-        }
+      OSM_BUILDING_INTERACTIVE_LAYERS.forEach((layerId) => {
+        map.on('mouseenter', layerId, () => {
+          if (activeToolRef.current === 'select') {
+            map.getCanvas().style.cursor = 'pointer';
+          }
+        });
+        map.on('mouseleave', layerId, () => {
+          if (activeToolRef.current === 'select') {
+            map.getCanvas().style.cursor = '';
+          }
+        });
       });
 
       map.on('click', (e) => {
@@ -588,8 +750,7 @@ export function CityMap3D({
           const clickedBuilding = renderedFeatures.find(
             (f) =>
               (f.layer?.id === 'ecotwin-buildings-3d' ||
-                f.layer?.id === 'osm-3d-buildings-detailed' ||
-                f.layer?.id === 'osm-3d-buildings-roofs') &&
+                OSM_BUILDING_INTERACTIVE_LAYERS.includes(f.layer?.id)) &&
               f.geometry?.type === 'Polygon'
           );
 
@@ -599,12 +760,11 @@ export function CityMap3D({
           const rawHeight = Number(
             clickedBuilding?.properties?.height_m ||
               clickedBuilding?.properties?.render_height ||
-              10
+              8
           );
 
-          // Çatı tacı yüksekliğinin (+0.85m) hemen üzerine yerleştirir
           const roofBaseHeight =
-            tool === 'afforestation' ? 0 : Number((rawHeight + 0.85).toFixed(2));
+            tool === 'afforestation' ? 0 : Number((rawHeight + 0.95).toFixed(2));
 
           const polygonCoords =
             tool !== 'afforestation' && clickedBuilding?.geometry?.coordinates
@@ -632,7 +792,9 @@ export function CityMap3D({
             properties: {
               id: `int-${tool}-${Date.now()}`,
               building_id:
-                clickedBuilding?.properties?.id || `osm-bldg-${lng}-${lat}`,
+                clickedBuilding?.properties?.parent_id ||
+                clickedBuilding?.properties?.id ||
+                `osm-bldg-${lng}-${lat}`,
               intervention_type: tool,
               title: titleMap[tool],
               base_height_m: roofBaseHeight,
@@ -676,14 +838,14 @@ export function CityMap3D({
           return;
         }
 
-        // 3. Seçim Modu: Pilot binalar -> Gerçek 3D evler/binalar -> Bölgeler
+        // 3. Seçim Modu
         const pilotHits = map.queryRenderedFeatures(e.point, {
           layers: ['ecotwin-buildings-3d'],
         });
         if (pilotHits.length > 0) return;
 
         const osmBuildingHits = map.queryRenderedFeatures(e.point, {
-          layers: ['osm-3d-buildings-detailed', 'osm-3d-buildings-roofs'],
+          layers: OSM_BUILDING_INTERACTIVE_LAYERS,
         });
         if (osmBuildingHits.length > 0) {
           const bFeature = osmBuildingHits[0];
@@ -703,10 +865,14 @@ export function CityMap3D({
               id: `osm-bldg-${bFeature.id || `${lng}-${lat}`}`,
               name:
                 bProps.name ||
-                (heightM <= 14 ? 'Müstakil / Konut Yapısı (3D)' : 'Çok Katlı Bina (3D)'),
+                (heightM <= 11
+                  ? 'Müstakil / Kiremit Çatılı Konut (3D)'
+                  : heightM <= 24
+                    ? 'Çok Katlı Apartman Bloğu (3D)'
+                    : 'Cam Giydirme Yüksek Yapı (3D)'),
               height_m: heightM,
               rooftop_area_m2: estArea,
-              solar_suitability_score: heightM <= 35 ? 84 : 72,
+              solar_suitability_score: heightM <= 35 ? 86 : 74,
               estimated_capacity_kwp: estCapacity,
               latitude: lat,
               longitude: lng,
@@ -889,7 +1055,7 @@ export function CityMap3D({
         }}
         className="absolute top-3 left-3 z-10 flex flex-col gap-2 max-w-[calc(100%-60px)]"
       >
-        {/* 1. Satır: Çevre Katmanları, 3D Arazi ve Mod Geçişi */}
+        {/* 1. Satır: Çevre Katmanları, Atmosfer/Gece ve Mod Geçişi */}
         <div
           style={{
             display: 'flex',
@@ -959,6 +1125,23 @@ export function CityMap3D({
             className="px-2.5 py-1 text-xs font-medium rounded border border-emerald-600 bg-emerald-900/80 text-emerald-200"
           >
             3D Arazi: {terrainEnabled ? 'Açık' : 'Kapalı'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setIsNightMode((prev) => !prev)}
+            style={{
+              padding: '4px 10px',
+              fontSize: '12px',
+              borderRadius: '6px',
+              cursor: 'pointer',
+              background: isNightMode ? '#78350f' : '#1e293b',
+              color: isNightMode ? '#fde68a' : '#e2e8f0',
+              border: '1px solid #f59e0b',
+            }}
+            className="px-2.5 py-1 text-xs font-medium rounded border border-amber-500 bg-amber-950 text-amber-200"
+          >
+            {isNightMode ? 'Gece Işıkları: Açık' : 'Gündüz Görünümü'}
           </button>
 
           <button
@@ -1182,7 +1365,7 @@ export function CityMap3D({
           }}
           className="bg-slate-950/90 text-blue-300 text-xs px-2.5 py-1 rounded border border-blue-600"
         >
-          3D Globe Uydu + Detaylı 3D Mimari Yapılar
+          Prosedürel Cephe Dokulu 3D Mimari Şehir
         </span>
         {mapError && (
           <span

@@ -4,6 +4,7 @@ export {
   getBuildingColorExpression,
   registerBuildingLayer,
 } from './buildings/BuildingLayer';
+export { registerBuildingTextures } from './buildings/BuildingTextures';
 export {
   calculateWindBearingDeg,
   ENVIRONMENT_LAYER_OPTIONS,
