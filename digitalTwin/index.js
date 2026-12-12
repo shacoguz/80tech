@@ -5,6 +5,7 @@ export {
   registerBuildingLayer,
 } from './buildings/BuildingLayer';
 export {
+  calculateWindBearingDeg,
   ENVIRONMENT_LAYER_OPTIONS,
   FALLBACK_ENVIRONMENT_GEOJSON,
   FALLBACK_WIND_CORRIDORS_GEOJSON,
@@ -12,6 +13,7 @@ export {
   registerEnvironmentLayers,
 } from './environment/EnvironmentLayer';
 export {
+  createFootprintPolygon,
   FALLBACK_INTERVENTIONS_GEOJSON,
   FALLBACK_SIMULATED_ENVIRONMENT_GEOJSON,
   INTERVENTION_FILTER_OPTIONS,

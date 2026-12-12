@@ -1,157 +1,50 @@
-// Sözleşme Bölüm 5.1, 5.4 & 10.4 uyumlu simülasyon müdahale verileri (POST /api/simulate bağlanana kadar)
+// Başlangıçta rastgele müdahale yok; kullanıcı haritadan yerleştirir veya AI (POST /api/simulate) üretir
 export const FALLBACK_INTERVENTIONS_GEOJSON = {
   meta: {
-    source: 'SampleData',
-    is_mock: true,
+    source: 'UserOrAI',
+    is_mock: false,
     is_simulated: true,
-    timestamp: '2026-12-12T18:00:00Z',
+    timestamp: '2026-12-12T19:00:00Z',
   },
   type: 'FeatureCollection',
-  features: [
-    {
-      type: 'Feature',
-      properties: {
-        id: 'int-solar-01',
-        building_id: 'bldg-kadikoy-01',
-        zone_id: 'zone-sogutlucesme',
-        intervention_type: 'solar_panel',
-        title: 'Söğütlüçeşme İş Merkezi Çatı GES',
-        base_height_m: 32,
-        top_height_m: 33.4,
-        estimated_capacity_kwp: 218,
-        annual_generation_mwh: 305,
-        annual_co2_offset_tons: 134,
-      },
-      geometry: {
-        type: 'Polygon',
-        coordinates: [
-          [
-            [29.03656, 40.99135],
-            [29.03704, 40.99135],
-            [29.03704, 40.99165],
-            [29.03656, 40.99165],
-            [29.03656, 40.99135],
-          ],
-        ],
-      },
-    },
-    {
-      type: 'Feature',
-      properties: {
-        id: 'int-solar-02',
-        building_id: 'bldg-kadikoy-02',
-        zone_id: 'zone-sogutlucesme',
-        intervention_type: 'solar_panel',
-        title: 'Hasanpaşa Kompleksi Batı Çatı GES',
-        base_height_m: 20,
-        top_height_m: 21.4,
-        estimated_capacity_kwp: 190,
-        annual_generation_mwh: 266,
-        annual_co2_offset_tons: 117,
-      },
-      geometry: {
-        type: 'Polygon',
-        coordinates: [
-          [
-            [29.03786, 40.99046],
-            [29.03818, 40.99046],
-            [29.03818, 40.99094],
-            [29.03786, 40.99094],
-            [29.03786, 40.99046],
-          ],
-        ],
-      },
-    },
-    {
-      type: 'Feature',
-      properties: {
-        id: 'int-greenroof-01',
-        building_id: 'bldg-kadikoy-02',
-        zone_id: 'zone-sogutlucesme',
-        intervention_type: 'green_roof',
-        title: 'Hasanpaşa Kompleksi Doğu Yeşil Çatı',
-        base_height_m: 20,
-        top_height_m: 21.0,
-        cooling_effect_c: -1.4,
-        annual_co2_offset_tons: 18,
-      },
-      geometry: {
-        type: 'Polygon',
-        coordinates: [
-          [
-            [29.03822, 40.99046],
-            [29.03854, 40.99046],
-            [29.03854, 40.99094],
-            [29.03822, 40.99094],
-            [29.03822, 40.99046],
-          ],
-        ],
-      },
-    },
-    {
-      type: 'Feature',
-      properties: {
-        id: 'int-trees-01',
-        zone_id: 'zone-sogutlucesme',
-        intervention_type: 'afforestation',
-        title: 'E-5 & Söğütlüçeşme Tampon Ağaçlandırma Kuşağı',
-        base_height_m: 0,
-        top_height_m: 9,
-        tree_count: 140,
-        aqi_reduction: -24,
-        annual_co2_offset_tons: 42,
-      },
-      geometry: {
-        type: 'Polygon',
-        coordinates: [
-          [
-            [29.0358, 40.9900],
-            [29.0374, 40.9900],
-            [29.0374, 40.99035],
-            [29.0358, 40.99035],
-            [29.0358, 40.9900],
-          ],
-        ],
-      },
-    },
-  ],
+  features: [],
 };
 
-// Müdahale sonrası (Simulated) iyileştirilmiş çevresel bölge verisi
+// Karabük simülasyon sonrası (Simulated) iyileşme projeksiyonu
 export const FALLBACK_SIMULATED_ENVIRONMENT_GEOJSON = {
   meta: {
     source: 'SampleData',
     is_mock: true,
     is_simulated: true,
-    timestamp: '2026-12-12T18:00:00Z',
+    timestamp: '2026-12-12T19:00:00Z',
   },
   type: 'FeatureCollection',
   features: [
     {
       type: 'Feature',
       properties: {
-        id: 'zone-sogutlucesme',
-        name: 'Söğütlüçeşme Kavşak & E-5 Bağlantısı (Simüle)',
-        latitude: 40.9912,
-        longitude: 29.0375,
-        aqi: 88,
-        pm25: 31.2,
-        pm10: 54.0,
-        no2: 41.5,
-        temperature_c: 28.1,
-        humidity_pct: 58,
-        green_area_pct: 29,
-        solar_radiation_wm2: 650,
+        id: 'zone-karabuk-sanayi',
+        name: 'Kardemir & Sanayi Kavşağı Bölgesi (Simüle)',
+        latitude: 41.1935,
+        longitude: 32.6225,
+        aqi: 94,
+        pm25: 34.5,
+        pm10: 58.0,
+        no2: 43.2,
+        temperature_c: 28.7,
+        humidity_pct: 53,
+        green_area_pct: 28,
+        solar_radiation_wm2: 625,
       },
       geometry: {
         type: 'Polygon',
         coordinates: [
           [
-            [29.0355, 40.9898],
-            [29.0395, 40.9898],
-            [29.0395, 40.9926],
-            [29.0355, 40.9926],
-            [29.0355, 40.9898],
+            [32.6160, 41.1885],
+            [32.6290, 41.1885],
+            [32.6290, 41.1985],
+            [32.6160, 41.1985],
+            [32.6160, 41.1885],
           ],
         ],
       },
@@ -159,28 +52,57 @@ export const FALLBACK_SIMULATED_ENVIRONMENT_GEOJSON = {
     {
       type: 'Feature',
       properties: {
-        id: 'zone-yogurtcu-parki',
-        name: 'Yoğurtçu Parkı & Kurbağalıdere Hattı (Simüle)',
-        latitude: 40.9875,
-        longitude: 29.0345,
-        aqi: 51,
-        pm25: 14.8,
-        pm10: 27.5,
-        no2: 20.1,
-        temperature_c: 25.9,
-        humidity_pct: 63,
-        green_area_pct: 66,
-        solar_radiation_wm2: 640,
+        id: 'zone-karabuk-merkez',
+        name: 'Karabük Merkez & Yenişehir (Simüle)',
+        latitude: 41.2055,
+        longitude: 32.6335,
+        aqi: 61,
+        pm25: 19.8,
+        pm10: 33.4,
+        no2: 26.0,
+        temperature_c: 26.9,
+        humidity_pct: 57,
+        green_area_pct: 41,
+        solar_radiation_wm2: 615,
       },
       geometry: {
         type: 'Polygon',
         coordinates: [
           [
-            [29.0325, 40.9862],
-            [29.0365, 40.9862],
-            [29.0365, 40.9888],
-            [29.0325, 40.9888],
-            [29.0325, 40.9862],
+            [32.6260, 41.2000],
+            [32.6420, 41.2000],
+            [32.6420, 41.2105],
+            [32.6260, 41.2105],
+            [32.6260, 41.2000],
+          ],
+        ],
+      },
+    },
+    {
+      type: 'Feature',
+      properties: {
+        id: 'zone-karabuk-universite',
+        name: 'Karabük Üniversitesi & 100. Yıl (Simüle)',
+        latitude: 41.2150,
+        longitude: 32.6555,
+        aqi: 42,
+        pm25: 12.1,
+        pm10: 21.0,
+        no2: 16.5,
+        temperature_c: 25.3,
+        humidity_pct: 62,
+        green_area_pct: 58,
+        solar_radiation_wm2: 610,
+      },
+      geometry: {
+        type: 'Polygon',
+        coordinates: [
+          [
+            [32.6470, 41.2105],
+            [32.6640, 41.2105],
+            [32.6640, 41.2205],
+            [32.6470, 41.2205],
+            [32.6470, 41.2105],
           ],
         ],
       },
@@ -194,6 +116,18 @@ export const INTERVENTION_FILTER_OPTIONS = [
   { id: 'green_roof', label: 'Yeşil Çatılar' },
   { id: 'afforestation', label: 'Ağaçlandırma' },
 ];
+
+export function createFootprintPolygon(lng, lat, halfLngDeg = 0.00022, halfLatDeg = 0.00015) {
+  return [
+    [
+      [lng - halfLngDeg, lat - halfLatDeg],
+      [lng + halfLngDeg, lat - halfLatDeg],
+      [lng + halfLngDeg, lat + halfLatDeg],
+      [lng - halfLngDeg, lat + halfLatDeg],
+      [lng - halfLngDeg, lat - halfLatDeg],
+    ],
+  ];
+}
 
 export function registerInterventionLayers(
   map,
@@ -221,16 +155,16 @@ export function registerInterventionLayers(
           'match',
           ['get', 'intervention_type'],
           'solar_panel',
-          '#2563eb', // Fotovoltaik mavi
+          '#2563eb',
           'green_roof',
-          '#10b981', // Yeşil çatı zümrüt yeşili
+          '#10b981',
           'afforestation',
-          '#15803d', // Ağaçlandırma orman yeşili
+          '#15803d',
           '#8b5cf6',
         ],
         'fill-extrusion-base': ['coalesce', ['get', 'base_height_m'], 0],
         'fill-extrusion-height': ['coalesce', ['get', 'top_height_m'], 5],
-        'fill-extrusion-opacity': 0.92,
+        'fill-extrusion-opacity': 0.94,
       },
     });
   }

@@ -1,38 +1,38 @@
-// Sözleşme Bölüm 5.1 & 5.2 uyumlu çevrimdışı yedek çevresel veri (/api/environment & /api/air-quality bağlanana kadar)
+// Karabük çevresel analiz bölgeleri (/api/environment & /api/air-quality bağlanana kadar)
 export const FALLBACK_ENVIRONMENT_GEOJSON = {
   meta: {
     source: 'SampleData',
     is_mock: true,
     is_simulated: false,
-    timestamp: '2026-12-12T17:45:00Z',
+    timestamp: '2026-12-12T19:30:00Z',
   },
   type: 'FeatureCollection',
   features: [
     {
       type: 'Feature',
       properties: {
-        id: 'zone-sogutlucesme',
-        name: 'Söğütlüçeşme Kavşak & E-5 Bağlantısı',
-        latitude: 40.9912,
-        longitude: 29.0375,
-        aqi: 129,
-        pm25: 49.8,
-        pm10: 84.5,
-        no2: 64.1,
-        temperature_c: 30.4,
-        humidity_pct: 54,
-        green_area_pct: 12,
-        solar_radiation_wm2: 650,
+        id: 'zone-karabuk-sanayi',
+        name: 'Kardemir & Sanayi Kavşağı Bölgesi',
+        latitude: 41.1935,
+        longitude: 32.6225,
+        aqi: 138,
+        pm25: 54.2,
+        pm10: 91.0,
+        no2: 68.4,
+        temperature_c: 31.2,
+        humidity_pct: 48,
+        green_area_pct: 10,
+        solar_radiation_wm2: 625,
       },
       geometry: {
         type: 'Polygon',
         coordinates: [
           [
-            [29.0355, 40.9898],
-            [29.0395, 40.9898],
-            [29.0395, 40.9926],
-            [29.0355, 40.9926],
-            [29.0355, 40.9898],
+            [32.6160, 41.1885],
+            [32.6290, 41.1885],
+            [32.6290, 41.1985],
+            [32.6160, 41.1985],
+            [32.6160, 41.1885],
           ],
         ],
       },
@@ -40,28 +40,57 @@ export const FALLBACK_ENVIRONMENT_GEOJSON = {
     {
       type: 'Feature',
       properties: {
-        id: 'zone-yogurtcu-parki',
-        name: 'Yoğurtçu Parkı & Kurbağalıdere Hattı',
-        latitude: 40.9875,
-        longitude: 29.0345,
-        aqi: 62,
-        pm25: 18.4,
-        pm10: 34.0,
-        no2: 26.5,
-        temperature_c: 26.8,
-        humidity_pct: 61,
-        green_area_pct: 58,
-        solar_radiation_wm2: 640,
+        id: 'zone-karabuk-merkez',
+        name: 'Karabük Merkez & Yenişehir',
+        latitude: 41.2055,
+        longitude: 32.6335,
+        aqi: 86,
+        pm25: 29.4,
+        pm10: 48.2,
+        no2: 39.0,
+        temperature_c: 28.6,
+        humidity_pct: 53,
+        green_area_pct: 26,
+        solar_radiation_wm2: 615,
       },
       geometry: {
         type: 'Polygon',
         coordinates: [
           [
-            [29.0325, 40.9862],
-            [29.0365, 40.9862],
-            [29.0365, 40.9888],
-            [29.0325, 40.9888],
-            [29.0325, 40.9862],
+            [32.6260, 41.2000],
+            [32.6420, 41.2000],
+            [32.6420, 41.2105],
+            [32.6260, 41.2105],
+            [32.6260, 41.2000],
+          ],
+        ],
+      },
+    },
+    {
+      type: 'Feature',
+      properties: {
+        id: 'zone-karabuk-universite',
+        name: 'Karabük Üniversitesi & 100. Yıl',
+        latitude: 41.2150,
+        longitude: 32.6555,
+        aqi: 54,
+        pm25: 15.8,
+        pm10: 28.5,
+        no2: 22.1,
+        temperature_c: 26.4,
+        humidity_pct: 59,
+        green_area_pct: 48,
+        solar_radiation_wm2: 610,
+      },
+      geometry: {
+        type: 'Polygon',
+        coordinates: [
+          [
+            [32.6470, 41.2105],
+            [32.6640, 41.2105],
+            [32.6640, 41.2205],
+            [32.6470, 41.2205],
+            [32.6470, 41.2105],
           ],
         ],
       },
@@ -69,51 +98,16 @@ export const FALLBACK_ENVIRONMENT_GEOJSON = {
   ],
 };
 
-// Rüzgâr koridoru yedek vektör verisi
+// Başlangıçta rastgele rüzgâr koridoru yok; kullanıcı çizer veya AI/Backend gönderir
 export const FALLBACK_WIND_CORRIDORS_GEOJSON = {
   meta: {
-    source: 'SampleData',
-    is_mock: true,
-    is_simulated: false,
-    timestamp: '2026-12-12T17:45:00Z',
+    source: 'UserOrAI',
+    is_mock: false,
+    is_simulated: true,
+    timestamp: '2026-12-12T19:30:00Z',
   },
   type: 'FeatureCollection',
-  features: [
-    {
-      type: 'Feature',
-      properties: {
-        id: 'wind-corridor-01',
-        name: 'Kurbağalıdere - E-5 Hava Akım Koridoru',
-        wind_speed_ms: 1.9,
-        wind_direction_deg: 50,
-      },
-      geometry: {
-        type: 'LineString',
-        coordinates: [
-          [29.0330, 40.9868],
-          [29.0355, 40.9892],
-          [29.0388, 40.9921],
-        ],
-      },
-    },
-    {
-      type: 'Feature',
-      properties: {
-        id: 'wind-corridor-02',
-        name: 'Hasanpaşa Kuzeydoğu Esinti Hattı',
-        wind_speed_ms: 2.4,
-        wind_direction_deg: 45,
-      },
-      geometry: {
-        type: 'LineString',
-        coordinates: [
-          [29.0392, 40.9924],
-          [29.0372, 40.9906],
-          [29.0348, 40.9885],
-        ],
-      },
-    },
-  ],
+  features: [],
 };
 
 export const ENVIRONMENT_LAYER_OPTIONS = [
@@ -122,6 +116,19 @@ export const ENVIRONMENT_LAYER_OPTIONS = [
   { id: 'green_area_pct', label: 'Yeşil Alan (%)' },
   { id: 'solar_radiation_wm2', label: 'Güneş (W/m²)' },
 ];
+
+export function calculateWindBearingDeg(startCoord, endCoord) {
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const toDeg = (rad) => (rad * 180) / Math.PI;
+  const [lng1, lat1] = startCoord;
+  const [lng2, lat2] = endCoord;
+  const dLng = toRad(lng2 - lng1);
+  const y = Math.sin(dLng) * Math.cos(toRad(lat2));
+  const x =
+    Math.cos(toRad(lat1)) * Math.sin(toRad(lat2)) -
+    Math.sin(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.cos(dLng);
+  return Math.round((toDeg(Math.atan2(y, x)) + 360) % 360);
+}
 
 export function getEnvironmentFillColorExpression(metric = 'aqi') {
   switch (metric) {
@@ -185,7 +192,7 @@ export function registerEnvironmentLayers(
       source: 'ecotwin-env-zones',
       paint: {
         'fill-color': getEnvironmentFillColorExpression(activeMetric),
-        'fill-opacity': 0.28,
+        'fill-opacity': 0.25,
       },
     });
   }
@@ -208,9 +215,9 @@ export function registerEnvironmentLayers(
       },
       paint: {
         'line-color': '#38bdf8',
-        'line-width': 3.5,
+        'line-width': 4,
         'line-dasharray': [2, 2],
-        'line-opacity': 0.85,
+        'line-opacity': 0.95,
       },
     });
   }
@@ -222,6 +229,7 @@ export function registerEnvironmentLayers(
       source: 'ecotwin-wind-corridors',
       layout: {
         'symbol-placement': 'line-center',
+        'text-font': ['Noto Sans Regular'],
         'text-field': [
           'concat',
           ['to-string', ['get', 'wind_speed_ms']],
@@ -229,8 +237,8 @@ export function registerEnvironmentLayers(
           ['to-string', ['get', 'wind_direction_deg']],
           '°)',
         ],
-        'text-size': 11,
-        'text-offset': [0, -0.8],
+        'text-size': 12,
+        'text-offset': [0, -0.9],
       },
       paint: {
         'text-color': '#e0f2fe',
