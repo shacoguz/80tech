@@ -1,157 +1,149 @@
-// Data ekibinin harici sitelerden (Open-Meteo, WAQI/AQICN, NASA POWER, MGM vb.)
-// çektiği hava kirliliği, rüzgâr akışı ve güneş ışığı verilerini harita katmanlarına çevirir.
-
 export const FALLBACK_POLLUTION_POINTS_GEOJSON = {
   meta: {
-    source: 'SampleData (Harici Veri Bekleniyor)',
+    source: 'UserCoordinateSelection',
     is_mock: true,
     is_simulated: false,
-    timestamp: '2026-12-12T21:45:00Z',
+    timestamp: null,
   },
   type: 'FeatureCollection',
-  features: [
-    {
-      type: 'Feature',
-      properties: {
-        id: 'aqi-station-kbu',
-        name: 'KBÜ Kampüs Hava İstasyonu',
-        aqi: 74,
-        pm25: 22.4,
-        pm10: 38.1,
-        no2: 19.5,
-        source: 'SampleData',
-        latitude: 41.2138,
-        longitude: 32.6542,
-      },
-      geometry: {
-        type: 'Point',
-        coordinates: [32.6542, 41.2138],
-      },
-    },
-    {
-      type: 'Feature',
-      properties: {
-        id: 'aqi-station-merkez',
-        name: 'Yenişehir Merkez İstasyonu',
-        aqi: 118,
-        pm25: 43.2,
-        pm10: 69.0,
-        no2: 34.8,
-        source: 'SampleData',
-        latitude: 41.2062,
-        longitude: 32.6335,
-      },
-      geometry: {
-        type: 'Point',
-        coordinates: [32.6335, 41.2062],
-      },
-    },
-    {
-      type: 'Feature',
-      properties: {
-        id: 'aqi-station-sanayi',
-        name: 'Kardemir Sanayi Hattı İstasyonu',
-        aqi: 156,
-        pm25: 64.5,
-        pm10: 98.4,
-        no2: 48.2,
-        source: 'SampleData',
-        latitude: 41.1932,
-        longitude: 32.6218,
-      },
-      geometry: {
-        type: 'Point',
-        coordinates: [32.6218, 41.1932],
-      },
-    },
-  ],
+  features: [],
 };
 
 export const FALLBACK_SOLAR_RAYS_GEOJSON = {
   meta: {
-    source: 'SampleData (Harici Veri Bekleniyor)',
+    source: 'UserCoordinateSelection',
     is_mock: true,
     is_simulated: false,
-    timestamp: '2026-12-12T21:45:00Z',
+    timestamp: null,
   },
   type: 'FeatureCollection',
-  features: [
-    {
-      type: 'Feature',
-      properties: {
-        id: 'solar-ray-kbu',
-        name: 'KBÜ Kampüs Güneş Işınımı',
-        solar_radiation_wm2: 815,
-        uv_index: 6.4,
-        sun_azimuth_deg: 215,
-        source: 'SampleData',
-        latitude: 41.2138,
-        longitude: 32.6542,
-      },
-      geometry: {
-        type: 'LineString',
-        coordinates: [
-          [32.6485, 41.2185],
-          [32.6555, 41.2122],
-        ],
-      },
-    },
-    {
-      type: 'Feature',
-      properties: {
-        id: 'solar-ray-merkez',
-        name: 'Yenişehir Merkez Güneş Işınımı',
-        solar_radiation_wm2: 785,
-        uv_index: 6.1,
-        sun_azimuth_deg: 215,
-        source: 'SampleData',
-        latitude: 41.2062,
-        longitude: 32.6335,
-      },
-      geometry: {
-        type: 'LineString',
-        coordinates: [
-          [32.6275, 41.2110],
-          [32.6350, 41.2045],
-        ],
-      },
-    },
-    {
-      type: 'Feature',
-      properties: {
-        id: 'solar-ray-sanayi',
-        name: 'Kardemir Bölgesi Güneş Işınımı',
-        solar_radiation_wm2: 760,
-        uv_index: 5.9,
-        sun_azimuth_deg: 215,
-        source: 'SampleData',
-        latitude: 41.1932,
-        longitude: 32.6218,
-      },
-      geometry: {
-        type: 'LineString',
-        coordinates: [
-          [32.6160, 41.1982],
-          [32.6235, 41.1916],
-        ],
-      },
-    },
-  ],
+  features: [],
 };
 
-// Nokta koordinatı + açıdan harita üzerinde yönlü vektör çizgisi üretir (Rüzgâr veya Güneş Işını için)
-export function createDirectionalRayCoords(lng, lat, bearingDeg, lengthDeg = 0.0085) {
+export function createDirectionalRayCoords(
+  lng,
+  lat,
+  bearingDeg,
+  lengthDeg = 0.0028,
+  perpOffsetDeg = 0
+) {
   const rad = (Number(bearingDeg || 45) * Math.PI) / 180;
+  const perpRad = rad + Math.PI / 2;
   const half = lengthDeg / 2;
+
+  const shiftLng = Math.sin(perpRad) * perpOffsetDeg;
+  const shiftLat = Math.cos(perpRad) * perpOffsetDeg;
+
   const dx = Math.sin(rad) * half;
   const dy = Math.cos(rad) * half;
+
   return [
-    [Number((lng - dx).toFixed(6)), Number((lat - dy).toFixed(6))],
-    [Number((lng + dx).toFixed(6)), Number((lat + dy).toFixed(6))],
+    [
+      Number((lng + shiftLng - dx).toFixed(6)),
+      Number((lat + shiftLat - dy).toFixed(6)),
+    ],
+    [
+      Number((lng + shiftLng + dx).toFixed(6)),
+      Number((lat + shiftLat + dy).toFixed(6)),
+    ],
   ];
 }
 
-// Data arkadaşının dış sitelerden çektiği farklı JSON/GeoJSON formatlarını normalize eder
+// Windy.com tarzı kavisli akış çizgisi (çok noktalı yumuşak eğri) üretir
+export function createWindyStreamlineCoords(
+  lng,
+  lat,
+  bearingDeg,
+  lengthDeg = 0.0036,
+  perpOffsetDeg = 0,
+  wavePhase = 0,
+  segments = 18
+) {
+  const rad = (Number(bearingDeg || 45) * Math.PI) / 180;
+  const perpRad = rad + Math.PI / 2;
+  const half = lengthDeg / 2;
+
+  const dirX = Math.sin(rad);
+  const dirY = Math.cos(rad);
+  const perpX = Math.sin(perpRad);
+  const perpY = Math.cos(perpRad);
+
+  const waveAmp = lengthDeg * 0.065;
+  const coords = [];
+
+  for (let i = 0; i <= segments; i++) {
+    const t = i / segments; // 0 -> 1
+    const along = (t - 0.5) * lengthDeg;
+    const wave = Math.sin(t * Math.PI * 1.6 + wavePhase) * waveAmp;
+    const totalPerp = perpOffsetDeg + wave;
+
+    const pLng = lng + dirX * along + perpX * totalPerp;
+    const pLat = lat + dirY * along + perpY * totalPerp;
+    coords.push([Number(pLng.toFixed(6)), Number(pLat.toFixed(6))]);
+  }
+
+  return coords;
+}
+
+export function createCirclePolygonCoords(lng, lat, radiusDeg = 0.00095, steps = 32) {
+  const ring = [];
+  const latCorrection = Math.cos((lat * Math.PI) / 180) || 1;
+  for (let i = 0; i <= steps; i++) {
+    const angle = (i / steps) * 2 * Math.PI;
+    const pLng = lng + (Math.cos(angle) * radiusDeg) / latCorrection;
+    const pLat = lat + Math.sin(angle) * radiusDeg;
+    ring.push([Number(pLng.toFixed(6)), Number(pLat.toFixed(6))]);
+  }
+  return [ring];
+}
+
+// Kavisli rüzgâr çizgileri üzerinde Windy gibi akıp giden hareketli rüzgâr izlerini hesaplar
+export function computeAnimatedWindParticles(windCorridorsGeoJson, phase = 0) {
+  const features = windCorridorsGeoJson?.features;
+  if (!Array.isArray(features) || features.length === 0) {
+    return { type: 'FeatureCollection', features: [] };
+  }
+
+  const particleFeatures = [];
+  const streakLength = 0.34; // Eğrinin %34'ü uzunluğunda akan iz
+
+  features.forEach((stream, idx) => {
+    const pts = stream?.geometry?.coordinates;
+    if (!Array.isArray(pts) || pts.length < 4) return;
+
+    const staggeredPhase = (phase + idx * 0.21) % 1;
+    const headPos = staggeredPhase * (1 + streakLength);
+    const tailPos = headPos - streakLength;
+
+    const clampedStart = Math.max(0, tailPos);
+    const clampedEnd = Math.min(1, headPos);
+    if (clampedEnd - clampedStart <= 0.03) return;
+
+    const maxIdx = pts.length - 1;
+    const startIndex = Math.floor(clampedStart * maxIdx);
+    const endIndex = Math.ceil(clampedEnd * maxIdx);
+    const slice = pts.slice(startIndex, endIndex + 1);
+
+    if (slice.length >= 2) {
+      particleFeatures.push({
+        type: 'Feature',
+        properties: {
+          id: `wind-particle-${idx}`,
+        },
+        geometry: {
+          type: 'LineString',
+          coordinates: slice,
+        },
+      });
+    }
+  });
+
+  return {
+    type: 'FeatureCollection',
+    features: particleFeatures,
+  };
+}
+
 export function normalizeExternalEnvironmentData(rawPayload) {
   if (!rawPayload || typeof rawPayload !== 'object') return null;
 
@@ -180,7 +172,6 @@ export function normalizeExternalEnvironmentData(rawPayload) {
     solarRaysGeoJson: null,
   };
 
-  // 1. Eğer doğrudan GeoJSON FeatureCollection gönderildiyse
   if (rawPayload.type === 'FeatureCollection' && Array.isArray(rawPayload.features)) {
     const polygons = rawPayload.features.filter((f) => f.geometry?.type === 'Polygon');
     const points = rawPayload.features.filter((f) => f.geometry?.type === 'Point');
@@ -198,7 +189,6 @@ export function normalizeExternalEnvironmentData(rawPayload) {
     return result;
   }
 
-  // 2. Hava Kirliliği verileri (air_pollution / pollution / stations / aqi_points)
   const rawPollution =
     rawPayload.air_pollution ||
     rawPayload.pollution ||
@@ -222,12 +212,10 @@ export function normalizeExternalEnvironmentData(rawPayload) {
             type: 'Feature',
             properties: {
               id: item.id || `ext-aqi-${idx}`,
-              name: item.name || item.station_name || `Hava İstasyonu #${idx + 1}`,
               aqi,
               pm25,
               pm10,
               no2,
-              source: item.source || sourceName,
               latitude: lat,
               longitude: lng,
             },
@@ -240,7 +228,6 @@ export function normalizeExternalEnvironmentData(rawPayload) {
     };
   }
 
-  // 3. Rüzgâr Akışı verileri (wind_flow / wind / wind_corridors)
   const rawWind =
     rawPayload.wind_flow ||
     rawPayload.wind ||
@@ -261,16 +248,15 @@ export function normalizeExternalEnvironmentData(rawPayload) {
           const lat = Number(item.latitude ?? item.lat ?? 41.206);
           const coords = Array.isArray(item.coordinates)
             ? item.coordinates
-            : createDirectionalRayCoords(lng, lat, dir, 0.0095);
+            : createWindyStreamlineCoords(lng, lat, dir, 0.0036);
 
           return {
             type: 'Feature',
             properties: {
               id: item.id || `ext-wind-${idx}`,
-              name: item.name || `Rüzgâr Akışı (${speed} m/s)`,
               wind_speed_ms: speed,
               wind_direction_deg: dir,
-              source: item.source || sourceName,
+              is_primary: true,
               latitude: lat,
               longitude: lng,
             },
@@ -283,7 +269,6 @@ export function normalizeExternalEnvironmentData(rawPayload) {
     };
   }
 
-  // 4. Güneş Işıkları / Radyasyon verileri (solar_radiation / solar / solar_rays)
   const rawSolar =
     rawPayload.solar_radiation ||
     rawPayload.solar ||
@@ -311,17 +296,16 @@ export function normalizeExternalEnvironmentData(rawPayload) {
           const lat = Number(item.latitude ?? item.lat ?? 41.206);
           const coords = Array.isArray(item.coordinates)
             ? item.coordinates
-            : createDirectionalRayCoords(lng, lat, azimuth, 0.0085);
+            : createDirectionalRayCoords(lng, lat, azimuth, 0.0028);
 
           return {
             type: 'Feature',
             properties: {
               id: item.id || `ext-solar-${idx}`,
-              name: item.name || `Güneş Radyasyonu (${wm2} W/m²)`,
               solar_radiation_wm2: wm2,
               uv_index: uv,
               sun_azimuth_deg: azimuth,
-              source: item.source || sourceName,
+              is_primary: true,
               latitude: lat,
               longitude: lng,
             },
@@ -335,4 +319,171 @@ export function normalizeExternalEnvironmentData(rawPayload) {
   }
 
   return result;
+}
+
+// Kullanıcının haritada seçtiği [lng, lat] koordinatı çevresinde kompakt, sade ve akışkan katmanlar üretir
+export function buildVisualLayersForCoordinate(
+  lng,
+  lat,
+  externalNormalized = null,
+  isSimulated = false,
+  zoomLevel = 15.6
+) {
+  const seed = Math.abs(Math.round((lat * 10000 + lng * 10000) % 100));
+  const rawScale = Math.pow(2, 15.6 - Number(zoomLevel || 15.6));
+  const scale = Math.min(4.2, Math.max(0.65, rawScale));
+
+  const extPollution = externalNormalized?.pollutionPointsGeoJson?.features?.[0]?.properties;
+  const extWind = externalNormalized?.windCorridorsGeoJson?.features?.[0]?.properties;
+  const extSolar = externalNormalized?.solarRaysGeoJson?.features?.[0]?.properties;
+
+  const baseAqi = extPollution?.aqi ?? 78 + (seed % 56);
+  const aqi = isSimulated ? Math.max(40, Math.round(baseAqi * 0.74)) : baseAqi;
+  const pm25 = extPollution?.pm25 ?? Number((aqi * 0.34).toFixed(1));
+  const pm10 = extPollution?.pm10 ?? Number((pm25 * 1.55).toFixed(1));
+  const no2 = extPollution?.no2 ?? Number((18 + (seed % 22)).toFixed(1));
+
+  const windSpeed = extWind?.wind_speed_ms ?? Number((2.4 + (seed % 24) / 10).toFixed(1));
+  const windDir = extWind?.wind_direction_deg ?? (42 + (seed % 35));
+
+  const solarWm2 = extSolar?.solar_radiation_wm2 ?? (755 + (seed % 90));
+  const uvIndex = extSolar?.uv_index ?? Number((solarWm2 / 130).toFixed(1));
+  const sunAzimuth = extSolar?.sun_azimuth_deg ?? 215;
+
+  const hasExternal = Boolean(externalNormalized && !externalNormalized.meta?.is_mock);
+  const meta = {
+    source: hasExternal ? externalNormalized.meta.source : 'SelectedCoordinateVisuals',
+    is_mock: !hasExternal,
+    is_simulated: Boolean(isSimulated),
+    timestamp: new Date().toISOString(),
+  };
+
+  // 1. Kompakt Hava Kirliliği Alanı (yalnızca Hava Kirliliği açıkken görünür)
+  const zonesGeoJson = {
+    meta,
+    type: 'FeatureCollection',
+    features: [
+      {
+        type: 'Feature',
+        properties: {
+          id: 'pollution-compact-area',
+          aqi,
+          pm25,
+          latitude: lat,
+          longitude: lng,
+        },
+        geometry: {
+          type: 'Polygon',
+          coordinates: createCirclePolygonCoords(lng, lat, 0.00095 * scale, 32),
+        },
+      },
+    ],
+  };
+
+  const pollutionPointsGeoJson = {
+    meta,
+    type: 'FeatureCollection',
+    features: [
+      {
+        type: 'Feature',
+        properties: {
+          id: 'pollution-center-point',
+          aqi,
+          pm25,
+          pm10,
+          no2,
+          latitude: lat,
+          longitude: lng,
+        },
+        geometry: {
+          type: 'Point',
+          coordinates: [lng, lat],
+        },
+      },
+    ],
+  };
+
+  // 2. Windy Tarzı 6 Kavisli Rüzgâr Akış Hattı
+  const windOffsets = [-0.00075, -0.00045, -0.00015, 0.00015, 0.00045, 0.00075].map(
+    (o) => o * scale
+  );
+  const windCorridorsGeoJson = {
+    meta,
+    type: 'FeatureCollection',
+    features: windOffsets.map((offset, idx) => ({
+      type: 'Feature',
+      properties: {
+        id: `wind-stream-${idx}`,
+        wind_speed_ms: windSpeed,
+        wind_direction_deg: windDir,
+        is_primary: idx === 2,
+        latitude: lat,
+        longitude: lng,
+      },
+      geometry: {
+        type: 'LineString',
+        coordinates: createWindyStreamlineCoords(
+          lng,
+          lat,
+          windDir,
+          0.0036 * scale,
+          offset,
+          idx * 0.45,
+          18
+        ),
+      },
+    })),
+  };
+
+  // 3. Sade Güneş Işınları (Çembersiz — yalnızca 4 ince ışık çizgisi ve parıltı efekti)
+  const solarOffsets = [-0.00045, -0.00015, 0.00015, 0.00045].map((o) => o * scale);
+  const solarRaysGeoJson = {
+    meta,
+    type: 'FeatureCollection',
+    features: solarOffsets.map((offset, idx) => ({
+      type: 'Feature',
+      properties: {
+        id: `solar-ray-${idx}`,
+        solar_radiation_wm2: solarWm2,
+        uv_index: uvIndex,
+        sun_azimuth_deg: sunAzimuth,
+        is_primary: idx === 1,
+        latitude: lat,
+        longitude: lng,
+      },
+      geometry: {
+        type: 'LineString',
+        coordinates: createDirectionalRayCoords(
+          lng,
+          lat,
+          sunAzimuth,
+          0.0028 * scale,
+          offset
+        ),
+      },
+    })),
+  };
+
+  return {
+    telemetry: {
+      latitude: lat,
+      longitude: lng,
+      aqi,
+      pm25,
+      pm10,
+      no2,
+      wind_speed_ms: windSpeed,
+      wind_direction_deg: windDir,
+      solar_radiation_wm2: solarWm2,
+      uv_index: uvIndex,
+      sun_azimuth_deg: sunAzimuth,
+      source: meta.source,
+      is_mock: meta.is_mock,
+      is_simulated: meta.is_simulated,
+    },
+    zonesGeoJson,
+    pollutionPointsGeoJson,
+    windCorridorsGeoJson,
+    solarRaysGeoJson,
+  };
 }

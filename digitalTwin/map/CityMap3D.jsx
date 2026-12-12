@@ -17,13 +17,14 @@ import {
   setWindFlowVisibility,
 } from '../environment/EnvironmentLayer';
 import {
+  buildVisualLayersForCoordinate,
+  computeAnimatedWindParticles,
   FALLBACK_POLLUTION_POINTS_GEOJSON,
   FALLBACK_SOLAR_RAYS_GEOJSON,
   normalizeExternalEnvironmentData,
 } from '../environment/ExternalDataAdapter';
 import {
   FALLBACK_INTERVENTIONS_GEOJSON,
-  FALLBACK_SIMULATED_ENVIRONMENT_GEOJSON,
   INTERVENTION_FILTER_OPTIONS,
   registerInterventionLayers,
   updateInterventionLayerState,
@@ -37,15 +38,6 @@ const OSM_BUILDING_INTERACTIVE_LAYERS = [
   'osm-bldg-tower-body',
   'osm-bldg-roof-terracotta',
   'osm-bldg-roof-slate',
-];
-
-const WIND_DASH_SEQUENCE = [
-  [0, 2, 3, 1],
-  [0.5, 2, 3, 0.5],
-  [1, 2, 3, 0],
-  [0, 0.5, 2, 3.5],
-  [0, 1, 2, 3],
-  [0, 1.5, 2, 2.5],
 ];
 
 const GLOBE_SATELLITE_3D_STYLE = {
@@ -371,7 +363,6 @@ function estimatePolygonAreaM2(ringCoords) {
 
 export function CityMap3D({
   zonesGeoJson = FALLBACK_ENVIRONMENT_GEOJSON,
-  simulatedZonesGeoJson = FALLBACK_SIMULATED_ENVIRONMENT_GEOJSON,
   buildingsGeoJson = FALLBACK_BUILDINGS_GEOJSON,
   windCorridorsGeoJson = FALLBACK_WIND_CORRIDORS_GEOJSON,
   pollutionPointsGeoJson = FALLBACK_POLLUTION_POINTS_GEOJSON,
@@ -390,13 +381,16 @@ export function CityMap3D({
   const mapContainerRef = useRef(null);
   const mapRef = useRef(null);
   const showWindFlowRef = useRef(true);
+  const showSolarRaysRef = useRef(true);
   const simulationModeRef = useRef(Boolean(isSimulated));
+  const externalNormalizedRef = useRef(null);
+  const selectedCoordRef = useRef(null);
+  const windCurvesRef = useRef(null);
 
   const [selectedBuildingId, setSelectedBuildingId] = useState(null);
-  const [selectedCoordinate, setSelectedCoordinate] = useState(null);
-  const [copiedCoord, setCopiedCoord] = useState(false);
+  const [selectedCoordPopup, setSelectedCoordPopup] = useState(null);
+  const [copiedPopup, setCopiedPopup] = useState(false);
 
-  // Üst Kontrol Çubuğu 4 Ana Aç/Kapa Katmanı
   const [showWindFlow, setShowWindFlow] = useState(true);
   const [showAirPollution, setShowAirPollution] = useState(true);
   const [showSolarRays, setShowSolarRays] = useState(true);
@@ -404,54 +398,67 @@ export function CityMap3D({
 
   const [simulationMode, setSimulationMode] = useState(Boolean(isSimulated));
   const [interventionFilter, setInterventionFilter] = useState('all');
-  const [mapError, setMapError] = useState(null);
 
-  // Entegre edilen dış veri katmanları
-  const [localZones, setLocalZones] = useState(zonesGeoJson);
-  const [localPollutionPoints, setLocalPollutionPoints] = useState(pollutionPointsGeoJson);
-  const [localWindCorridors, setLocalWindCorridors] = useState(windCorridorsGeoJson);
-  const [localSolarRays, setLocalSolarRays] = useState(solarRaysGeoJson);
-  const [localInterventions, setLocalInterventions] = useState(interventionsGeoJson);
+  const applyVisualsAroundCoordinate = (lng, lat, simMode = simulationModeRef.current) => {
+    const map = mapRef.current;
+    const currentZoom = map ? map.getZoom() : initialZoom;
 
-  useEffect(() => {
-    setLocalZones(zonesGeoJson);
-  }, [zonesGeoJson]);
+    const built = buildVisualLayersForCoordinate(
+      lng,
+      lat,
+      externalNormalizedRef.current,
+      simMode,
+      currentZoom
+    );
 
-  useEffect(() => {
-    setLocalPollutionPoints(pollutionPointsGeoJson);
-  }, [pollutionPointsGeoJson]);
+    windCurvesRef.current = built.windCorridorsGeoJson;
 
-  useEffect(() => {
-    setLocalWindCorridors(windCorridorsGeoJson);
-  }, [windCorridorsGeoJson]);
+    if (map) {
+      const envSource = map.getSource('ecotwin-env-zones');
+      if (envSource) envSource.setData(built.zonesGeoJson);
 
-  useEffect(() => {
-    setLocalSolarRays(solarRaysGeoJson);
-  }, [solarRaysGeoJson]);
+      const pollutionSource = map.getSource('ecotwin-pollution-points');
+      if (pollutionSource) pollutionSource.setData(built.pollutionPointsGeoJson);
 
-  useEffect(() => {
-    setLocalInterventions(interventionsGeoJson);
-  }, [interventionsGeoJson]);
+      const windSource = map.getSource('ecotwin-wind-corridors');
+      if (windSource) windSource.setData(built.windCorridorsGeoJson);
 
-  // Data arkadaşının dış sitelerden çektiği veriyi (externalEnvData prop) haritaya uygula
+      const solarSource = map.getSource('ecotwin-solar-rays');
+      if (solarSource) solarSource.setData(built.solarRaysGeoJson);
+
+      const pinSource = map.getSource('ecotwin-selected-point');
+      if (pinSource) {
+        pinSource.setData({
+          type: 'FeatureCollection',
+          features: [
+            {
+              type: 'Feature',
+              properties: { latitude: lat, longitude: lng },
+              geometry: { type: 'Point', coordinates: [lng, lat] },
+            },
+          ],
+        });
+      }
+    }
+
+    return built.telemetry;
+  };
+
   useEffect(() => {
     if (!externalEnvData) return;
     const normalized = normalizeExternalEnvironmentData(externalEnvData);
     if (!normalized) return;
+    externalNormalizedRef.current = normalized;
 
-    if (normalized.zonesGeoJson) setLocalZones(normalized.zonesGeoJson);
-    if (normalized.pollutionPointsGeoJson) {
-      setLocalPollutionPoints(normalized.pollutionPointsGeoJson);
-    }
-    if (normalized.windCorridorsGeoJson) {
-      setLocalWindCorridors(normalized.windCorridorsGeoJson);
-    }
-    if (normalized.solarRaysGeoJson) {
-      setLocalSolarRays(normalized.solarRaysGeoJson);
+    if (selectedCoordRef.current) {
+      applyVisualsAroundCoordinate(
+        selectedCoordRef.current.longitude,
+        selectedCoordRef.current.latitude,
+        simulationModeRef.current
+      );
     }
   }, [externalEnvData]);
 
-  // Opsiyonel API/JSON uç noktasından (dataEndpointUrl) dış veriyi otomatik çek
   useEffect(() => {
     if (!dataEndpointUrl) return;
     let isCancelled = false;
@@ -465,42 +472,35 @@ export function CityMap3D({
         if (isCancelled) return;
         const normalized = normalizeExternalEnvironmentData(payload);
         if (!normalized) return;
-        if (normalized.zonesGeoJson) setLocalZones(normalized.zonesGeoJson);
-        if (normalized.pollutionPointsGeoJson) {
-          setLocalPollutionPoints(normalized.pollutionPointsGeoJson);
-        }
-        if (normalized.windCorridorsGeoJson) {
-          setLocalWindCorridors(normalized.windCorridorsGeoJson);
-        }
-        if (normalized.solarRaysGeoJson) {
-          setLocalSolarRays(normalized.solarRaysGeoJson);
+        externalNormalizedRef.current = normalized;
+
+        if (selectedCoordRef.current) {
+          applyVisualsAroundCoordinate(
+            selectedCoordRef.current.longitude,
+            selectedCoordRef.current.latitude,
+            simulationModeRef.current
+          );
         }
       })
-      .catch((err) => {
-        if (!isCancelled) {
-          setMapError(`Dış veri bağlantısı uyarısı: ${err.message}`);
-        }
-      });
+      .catch(() => {});
 
     return () => {
       isCancelled = true;
     };
   }, [dataEndpointUrl]);
 
-  // Tarayıcı üzerinden özel event ile dış veri gönderilirse yakala
   useEffect(() => {
     const handleCustomExternalData = (event) => {
       const normalized = normalizeExternalEnvironmentData(event?.detail);
       if (!normalized) return;
-      if (normalized.zonesGeoJson) setLocalZones(normalized.zonesGeoJson);
-      if (normalized.pollutionPointsGeoJson) {
-        setLocalPollutionPoints(normalized.pollutionPointsGeoJson);
-      }
-      if (normalized.windCorridorsGeoJson) {
-        setLocalWindCorridors(normalized.windCorridorsGeoJson);
-      }
-      if (normalized.solarRaysGeoJson) {
-        setLocalSolarRays(normalized.solarRaysGeoJson);
+      externalNormalizedRef.current = normalized;
+
+      if (selectedCoordRef.current) {
+        applyVisualsAroundCoordinate(
+          selectedCoordRef.current.longitude,
+          selectedCoordRef.current.latitude,
+          simulationModeRef.current
+        );
       }
     };
 
@@ -515,7 +515,18 @@ export function CityMap3D({
   }, [showWindFlow]);
 
   useEffect(() => {
+    showSolarRaysRef.current = showSolarRays;
+  }, [showSolarRays]);
+
+  useEffect(() => {
     simulationModeRef.current = simulationMode;
+    if (selectedCoordRef.current) {
+      applyVisualsAroundCoordinate(
+        selectedCoordRef.current.longitude,
+        selectedCoordRef.current.latitude,
+        simulationMode
+      );
+    }
   }, [simulationMode]);
 
   useEffect(() => {
@@ -524,41 +535,10 @@ export function CityMap3D({
     }
   }, [isSimulated]);
 
-  // Haritada seçilen koordinat noktasını pin katmanında göster
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map || !map.isStyleLoaded()) return;
-
-    const pinSource = map.getSource('ecotwin-selected-point');
-    if (!pinSource) return;
-
-    if (!selectedCoordinate) {
-      pinSource.setData({ type: 'FeatureCollection', features: [] });
-      return;
-    }
-
-    pinSource.setData({
-      type: 'FeatureCollection',
-      features: [
-        {
-          type: 'Feature',
-          properties: {
-            latitude: selectedCoordinate.latitude,
-            longitude: selectedCoordinate.longitude,
-          },
-          geometry: {
-            type: 'Point',
-            coordinates: [selectedCoordinate.longitude, selectedCoordinate.latitude],
-          },
-        },
-      ],
-    });
-  }, [selectedCoordinate]);
-
   // Gece / Gündüz Görünümü ve Güneş Işıkları 3D Aydınlatma Senkronizasyonu
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !map.isStyleLoaded()) return;
+    if (!map) return;
 
     const suffix = isNightMode ? 'night' : 'day';
     if (map.getLayer('osm-bldg-storefront')) {
@@ -580,7 +560,8 @@ export function CityMap3D({
     try {
       map.setSky({
         'sky-color': isNightMode ? '#020617' : '#0f172a',
-        'sky-horizon-color': isNightMode ? '#0f172a' : showSolarRays ? '#92400e' : '#1e3a8a',
+        'horizon-color': isNightMode ? '#0f172a' : showSolarRays ? '#92400e' : '#1e3a8a',
+        'sky-horizon-blend': 0.5,
         'horizon-fog-blend': 0.45,
         'fog-color': isNightMode ? '#020617' : '#0f172a',
         'fog-ground-blend': 0.2,
@@ -608,7 +589,6 @@ export function CityMap3D({
     });
   };
 
-  // Sağ üstteki küçük dünya logosuna basınca 3D Dünya Küresi görünümüne geçer
   const handleFlyToGlobe = () => {
     if (!mapRef.current) return;
     try {
@@ -623,30 +603,22 @@ export function CityMap3D({
     });
   };
 
-  const handleCopyCoordinate = () => {
-    if (!selectedCoordinate) return;
-    const outputJson = JSON.stringify(
-      {
-        latitude: selectedCoordinate.latitude,
-        longitude: selectedCoordinate.longitude,
-      },
-      null,
-      2
-    );
+  const handleCopyPopupCoords = () => {
+    if (!selectedCoordPopup) return;
+    const text = `${selectedCoordPopup.latitude}, ${selectedCoordPopup.longitude}`;
     if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(outputJson).catch(() => {});
+      navigator.clipboard.writeText(text).catch(() => {});
     }
-    setCopiedCoord(true);
-    setTimeout(() => setCopiedCoord(false), 1800);
+    setCopiedPopup(true);
+    setTimeout(() => setCopiedPopup(false), 1600);
   };
 
   useEffect(() => {
     if (!mapContainerRef.current || mapRef.current) return;
 
-    const initialZones = simulationMode ? simulatedZonesGeoJson : localZones;
     let animationFrameId = null;
-    let dashStepIndex = 0;
-    let lastTick = 0;
+    let windPhase = 0;
+    let lastTime = performance.now();
 
     let map;
     try {
@@ -662,8 +634,7 @@ export function CityMap3D({
         bearing: -22,
         antialias: true,
       });
-    } catch (err) {
-      setMapError(err?.message || 'WebGL / Harita başlatılamadı.');
+    } catch (_) {
       return;
     }
 
@@ -673,11 +644,6 @@ export function CityMap3D({
 
     map.on('styleimagemissing', () => {
       registerBuildingTextures(map);
-    });
-
-    map.on('error', (e) => {
-      const msg = e?.error?.message;
-      if (msg) setMapError(msg);
     });
 
     map.on('zoom', () => {
@@ -692,6 +658,16 @@ export function CityMap3D({
       } catch (_) {}
     });
 
+    map.on('zoomend', () => {
+      if (selectedCoordRef.current) {
+        applyVisualsAroundCoordinate(
+          selectedCoordRef.current.longitude,
+          selectedCoordRef.current.latitude,
+          simulationModeRef.current
+        );
+      }
+    });
+
     map.on('style.load', () => {
       registerBuildingTextures(map);
 
@@ -704,7 +680,8 @@ export function CityMap3D({
       try {
         map.setSky({
           'sky-color': '#0f172a',
-          'sky-horizon-color': '#92400e',
+          'horizon-color': '#92400e',
+          'sky-horizon-blend': 0.5,
           'horizon-fog-blend': 0.45,
           'fog-color': '#0f172a',
           'fog-ground-blend': 0.2,
@@ -723,14 +700,12 @@ export function CityMap3D({
     });
 
     map.on('load', () => {
-      setMapError(null);
-
       registerEnvironmentLayers(
         map,
-        initialZones,
-        localWindCorridors,
-        localPollutionPoints,
-        localSolarRays
+        zonesGeoJson,
+        windCorridorsGeoJson,
+        pollutionPointsGeoJson,
+        solarRaysGeoJson
       );
 
       registerBuildingLayer(map, buildingsGeoJson, (buildingData) => {
@@ -742,14 +717,13 @@ export function CityMap3D({
 
       registerInterventionLayers(
         map,
-        localInterventions,
+        interventionsGeoJson,
         simulationMode,
         (item) => {
           if (onSelectIntervention) onSelectIntervention(item);
         }
       );
 
-      // Kullanıcının tıkladığı koordinatı haritada gösteren işaretçi katmanı
       if (!map.getSource('ecotwin-selected-point')) {
         map.addSource('ecotwin-selected-point', {
           type: 'geojson',
@@ -763,10 +737,10 @@ export function CityMap3D({
           type: 'circle',
           source: 'ecotwin-selected-point',
           paint: {
-            'circle-radius': 15,
+            'circle-radius': 10,
             'circle-color': '#38bdf8',
-            'circle-opacity': 0.32,
-            'circle-stroke-width': 2,
+            'circle-opacity': 0.24,
+            'circle-stroke-width': 1.5,
             'circle-stroke-color': '#38bdf8',
           },
         });
@@ -778,39 +752,55 @@ export function CityMap3D({
           type: 'circle',
           source: 'ecotwin-selected-point',
           paint: {
-            'circle-radius': 6,
+            'circle-radius': 4.5,
             'circle-color': '#0ea5e9',
-            'circle-stroke-width': 2.5,
+            'circle-stroke-width': 2,
             'circle-stroke-color': '#ffffff',
           },
         });
       }
 
-      // Rüzgâr akışı ileri yönlü animasyon döngüsü
-      const animateWindStream = (timestamp) => {
-        if (timestamp - lastTick > 140) {
-          lastTick = timestamp;
-          if (showWindFlowRef.current && map.getLayer('ecotwin-wind-lines')) {
-            dashStepIndex = (dashStepIndex + 1) % WIND_DASH_SEQUENCE.length;
-            try {
-              map.setPaintProperty(
-                'ecotwin-wind-lines',
-                'line-dasharray',
-                WIND_DASH_SEQUENCE[dashStepIndex]
-              );
-            } catch (_) {}
+      // Windy benzeri sürekli akışkan rüzgâr ve güneş ışını parıltı döngüsü
+      const animateEnvironmentEffects = (now) => {
+        const dt = now - lastTime;
+        lastTime = now;
+
+        if (showWindFlowRef.current && windCurvesRef.current) {
+          windPhase = (windPhase + dt * 0.00055) % 1;
+          const particleSource = map.getSource('ecotwin-wind-particles');
+          if (particleSource) {
+            particleSource.setData(
+              computeAnimatedWindParticles(windCurvesRef.current, windPhase)
+            );
           }
         }
-        animationFrameId = requestAnimationFrame(animateWindStream);
+
+        if (showSolarRaysRef.current && windCurvesRef.current && map.getLayer('ecotwin-solar-beams-glow')) {
+          const pulse = 0.18 + ((Math.sin(now * 0.0032) + 1) / 2) * 0.14;
+          try {
+            map.setPaintProperty('ecotwin-solar-beams-glow', 'line-opacity', pulse);
+          } catch (_) {}
+        }
+
+        animationFrameId = requestAnimationFrame(animateEnvironmentEffects);
       };
-      animationFrameId = requestAnimationFrame(animateWindStream);
+      animationFrameId = requestAnimationFrame(animateEnvironmentEffects);
 
       map.getCanvas().style.cursor = 'crosshair';
 
-      // Haritada herhangi bir noktaya tıklandığında o noktanın gerçek koordinatını çıktı olarak üretir
       map.on('click', (e) => {
         const latitude = Number(e.lngLat.lat.toFixed(6));
         const longitude = Number(e.lngLat.lng.toFixed(6));
+
+        selectedCoordRef.current = { latitude, longitude };
+        setSelectedCoordPopup({ latitude, longitude });
+        setCopiedPopup(false);
+
+        const telemetry = applyVisualsAroundCoordinate(
+          longitude,
+          latitude,
+          simulationModeRef.current
+        );
 
         const osmBuildingHits = map.queryRenderedFeatures(e.point, {
           layers: OSM_BUILDING_INTERACTIVE_LAYERS.filter((id) => map.getLayer(id)),
@@ -845,22 +835,17 @@ export function CityMap3D({
               estimated_capacity_kwp: estCapacity,
               latitude,
               longitude,
-              is_mock: true,
+              is_mock: false,
             });
           }
         }
 
         const coordinateOutput = {
-          latitude,
-          longitude,
+          ...telemetry,
           coordinates: [longitude, latitude],
           target_label: selectedTargetLabel,
-          is_simulated: simulationModeRef.current,
           timestamp: new Date().toISOString(),
         };
-
-        setSelectedCoordinate(coordinateOutput);
-        setCopiedCoord(false);
 
         if (onSelectLocation) {
           onSelectLocation(coordinateOutput);
@@ -883,80 +868,27 @@ export function CityMap3D({
     };
   }, []);
 
-  // Veri kaynakları güncellendiğinde haritaya aktar
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !map.isStyleLoaded()) return;
-
-    const envSource = map.getSource('ecotwin-env-zones');
-    if (envSource) {
-      envSource.setData(simulationMode ? simulatedZonesGeoJson : localZones);
-    }
-  }, [simulationMode, localZones, simulatedZonesGeoJson]);
-
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map || !map.isStyleLoaded()) return;
-
-    const pollutionSource = map.getSource('ecotwin-pollution-points');
-    if (pollutionSource) pollutionSource.setData(localPollutionPoints);
-  }, [localPollutionPoints]);
-
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map || !map.isStyleLoaded()) return;
-
-    const windSource = map.getSource('ecotwin-wind-corridors');
-    if (windSource) windSource.setData(localWindCorridors);
-  }, [localWindCorridors]);
-
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map || !map.isStyleLoaded()) return;
-
-    const solarSource = map.getSource('ecotwin-solar-rays');
-    if (solarSource) solarSource.setData(localSolarRays);
-  }, [localSolarRays]);
-
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map || !map.isStyleLoaded()) return;
-
-    const buildingSource = map.getSource('ecotwin-buildings');
-    if (buildingSource) buildingSource.setData(buildingsGeoJson);
-  }, [buildingsGeoJson]);
-
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map || !map.isStyleLoaded()) return;
-
-    const interventionSource = map.getSource('ecotwin-interventions');
-    if (interventionSource) interventionSource.setData(localInterventions);
-  }, [localInterventions]);
-
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map || !map.isStyleLoaded()) return;
-
+    if (!map) return;
     updateInterventionLayerState(map, simulationMode, interventionFilter);
   }, [simulationMode, interventionFilter]);
 
-  // 3 Katman Aç/Kapa Görünürlük Kontrolleri
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !map.isStyleLoaded()) return;
+    if (!map) return;
     setWindFlowVisibility(map, showWindFlow);
   }, [showWindFlow]);
 
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !map.isStyleLoaded()) return;
+    if (!map) return;
     setAirPollutionVisibility(map, showAirPollution);
   }, [showAirPollution]);
 
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !map.isStyleLoaded()) return;
+    if (!map) return;
     setSolarRaysVisibility(map, showSolarRays);
   }, [showSolarRays]);
 
@@ -971,17 +903,6 @@ export function CityMap3D({
     );
   }, [selectedBuildingId]);
 
-  const integratedSourceName =
-    localPollutionPoints?.meta?.is_mock === false
-      ? localPollutionPoints.meta.source
-      : localWindCorridors?.meta?.is_mock === false
-        ? localWindCorridors.meta.source
-        : localSolarRays?.meta?.is_mock === false
-          ? localSolarRays.meta.source
-          : null;
-
-  const isMockActive = !integratedSourceName;
-
   return (
     <div
       style={{
@@ -991,7 +912,7 @@ export function CityMap3D({
         minHeight: '520px',
         background: '#020617',
       }}
-      className="relative w-full h-full min-h-[500px] rounded-xl overflow-hidden border border-slate-700 bg-slate-950"
+      className="relative w-full h-full min-h-[500px] overflow-hidden bg-slate-950"
     >
       <div
         ref={mapContainerRef}
@@ -999,7 +920,7 @@ export function CityMap3D({
         className="w-full h-full"
       />
 
-      {/* Sağ Üst: Küçük 3D Dünya Küresi Butonu (Pusula/Zoom Kontrollerinin Altında) */}
+      {/* Sağ Üst: Küçük 3D Dünya Küresi Butonu */}
       <button
         type="button"
         onClick={handleFlyToGlobe}
@@ -1067,7 +988,6 @@ export function CityMap3D({
           }}
           className="flex flex-wrap items-center gap-1.5 bg-slate-950/90 backdrop-blur-sm p-2 rounded-lg border border-slate-700"
         >
-          {/* 1. Rüzgar Akışı Aç/Kapa */}
           <button
             type="button"
             onClick={() => setShowWindFlow((prev) => !prev)}
@@ -1086,7 +1006,6 @@ export function CityMap3D({
             Rüzgar Akışı: {showWindFlow ? 'Açık' : 'Kapalı'}
           </button>
 
-          {/* 2. Hava Kirliliği Aç/Kapa */}
           <button
             type="button"
             onClick={() => setShowAirPollution((prev) => !prev)}
@@ -1105,7 +1024,6 @@ export function CityMap3D({
             Hava Kirliliği: {showAirPollution ? 'Açık' : 'Kapalı'}
           </button>
 
-          {/* 3. Güneş Işıkları Aç/Kapa */}
           <button
             type="button"
             onClick={() => setShowSolarRays((prev) => !prev)}
@@ -1124,7 +1042,6 @@ export function CityMap3D({
             Güneş Işıkları: {showSolarRays ? 'Açık' : 'Kapalı'}
           </button>
 
-          {/* 4. Gece / Gündüz Görünümü Aç/Kapa */}
           <button
             type="button"
             onClick={() => setIsNightMode((prev) => !prev)}
@@ -1143,7 +1060,6 @@ export function CityMap3D({
             {isNightMode ? 'Gece Görünümü' : 'Gündüz Görünümü'}
           </button>
 
-          {/* Simülasyon Modu Geçişi */}
           <button
             type="button"
             onClick={handleToggleSimulation}
@@ -1163,8 +1079,7 @@ export function CityMap3D({
           </button>
         </div>
 
-        {/* Simülasyon Modu Aktifken Müdahale Filtreleri */}
-        {simulationMode && localInterventions.features.length > 0 && (
+        {simulationMode && interventionsGeoJson.features.length > 0 && (
           <div
             style={{
               display: 'flex',
@@ -1206,196 +1121,96 @@ export function CityMap3D({
         )}
       </div>
 
-      {/* Sağ Alt: Kullanıcı Seçimli Canlı Koordinat Çıktısı */}
-      <div
-        style={{
-          position: 'absolute',
-          bottom: '44px',
-          right: '12px',
-          zIndex: 15,
-          width: '275px',
-          background: 'rgba(2, 6, 23, 0.94)',
-          border: '1px solid #38bdf8',
-          borderRadius: '10px',
-          padding: '11px',
-          color: '#f8fafc',
-          boxShadow: '0 10px 25px rgba(0,0,0,0.6)',
-        }}
-      >
+      {/* Sağ Alt: Koordinat Seçildiğinde Açılan Ufak Pop-up */}
+      {selectedCoordPopup && (
         <div
           style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            gap: '8px',
-            marginBottom: '6px',
+            position: 'absolute',
+            bottom: '16px',
+            right: '16px',
+            zIndex: 15,
+            minWidth: '195px',
+            background: 'rgba(2, 6, 23, 0.92)',
+            border: '1px solid rgba(56, 189, 248, 0.65)',
+            borderRadius: '10px',
+            padding: '9px 12px',
+            color: '#f8fafc',
+            boxShadow: '0 8px 20px rgba(0, 0, 0, 0.55)',
+            backdropFilter: 'blur(6px)',
           }}
         >
-          <div style={{ fontSize: '11px', color: '#38bdf8', fontWeight: 700 }}>
-            Seçilen Koordinat Çıktısı
-          </div>
-          {selectedCoordinate && (
-            <button
-              type="button"
-              onClick={() => setSelectedCoordinate(null)}
-              title="Seçimi Temizle"
-              style={{
-                background: '#1e293b',
-                color: '#94a3b8',
-                border: 'none',
-                borderRadius: '4px',
-                padding: '2px 7px',
-                cursor: 'pointer',
-                fontSize: '11px',
-              }}
-            >
-              ✕
-            </button>
-          )}
-        </div>
-
-        {selectedCoordinate ? (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '12px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span style={{ color: '#94a3b8' }}>Enlem (lat):</span>
-              <strong style={{ color: '#f8fafc', fontFamily: 'monospace' }}>
-                {selectedCoordinate.latitude}
-              </strong>
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span style={{ color: '#94a3b8' }}>Boylam (lng):</span>
-              <strong style={{ color: '#f8fafc', fontFamily: 'monospace' }}>
-                {selectedCoordinate.longitude}
-              </strong>
-            </div>
-            {selectedCoordinate.target_label && (
-              <div style={{ fontSize: '11px', color: '#cbd5e1' }}>
-                Yapı: {selectedCoordinate.target_label}
-              </div>
-            )}
-            <pre
-              style={{
-                margin: 0,
-                padding: '6px 8px',
-                borderRadius: '6px',
-                background: '#0f172a',
-                border: '1px solid #1e293b',
-                color: '#7dd3fc',
-                fontSize: '11px',
-                fontFamily: 'monospace',
-                overflowX: 'auto',
-              }}
-            >
-              {JSON.stringify(
-                {
-                  latitude: selectedCoordinate.latitude,
-                  longitude: selectedCoordinate.longitude,
-                },
-                null,
-                2
-              )}
-            </pre>
-            <button
-              type="button"
-              onClick={handleCopyCoordinate}
-              style={{
-                padding: '5px 8px',
-                fontSize: '11px',
-                fontWeight: 600,
-                borderRadius: '6px',
-                border: '1px solid #0284c7',
-                background: copiedCoord ? '#065f46' : '#0c4a6e',
-                color: '#e0f2fe',
-                cursor: 'pointer',
-              }}
-            >
-              {copiedCoord ? 'Koordinat Kopyalandı ✓' : 'Koordinatı Kopyala'}
-            </button>
-          </div>
-        ) : (
-          <div style={{ fontSize: '12px', color: '#94a3b8', lineHeight: 1.4 }}>
-            Koordinat almak için haritada herhangi bir noktaya tıklayın.
-          </div>
-        )}
-      </div>
-
-      {/* Alt Bilgi ve Veri Entegrasyonu Etiketleri */}
-      <div
-        style={{
-          position: 'absolute',
-          bottom: '12px',
-          left: '12px',
-          zIndex: 10,
-          display: 'flex',
-          flexWrap: 'wrap',
-          alignItems: 'center',
-          gap: '8px',
-        }}
-        className="absolute bottom-3 left-3 z-10 flex flex-wrap items-center gap-2"
-      >
-        <span
-          style={{
-            background: 'rgba(2, 6, 23, 0.9)',
-            color: '#93c5fd',
-            fontSize: '12px',
-            padding: '4px 10px',
-            borderRadius: '6px',
-            border: '1px solid #2563eb',
-          }}
-          className="bg-slate-950/90 text-blue-300 text-xs px-2.5 py-1 rounded border border-blue-600"
-        >
-          Prosedürel Cephe Dokulu 3D Mimari Şehir
-        </span>
-
-        {integratedSourceName ? (
-          <span
+          <div
             style={{
-              background: 'rgba(6, 78, 59, 0.94)',
-              color: '#a7f3d0',
-              fontSize: '12px',
-              fontWeight: 600,
-              padding: '4px 10px',
-              borderRadius: '6px',
-              border: '1px solid #10b981',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '10px',
+              marginBottom: '5px',
             }}
-            className="bg-emerald-950/95 text-emerald-200 text-xs font-semibold px-2.5 py-1 rounded border border-emerald-500"
           >
-            Dış Veri Entegre Edildi: {integratedSourceName}
-          </span>
-        ) : (
-          isMockActive && (
-            <span
-              style={{
-                background: 'rgba(69, 26, 3, 0.9)',
-                color: '#fde68a',
-                fontSize: '12px',
-                padding: '4px 10px',
-                borderRadius: '6px',
-                border: '1px solid #b45309',
-              }}
-              className="bg-amber-950/90 text-amber-200 text-xs px-2.5 py-1 rounded border border-amber-700"
-            >
-              Örnek Veri Aktif (Data Modülü Bekleniyor)
+            <span style={{ fontSize: '11px', fontWeight: 700, color: '#38bdf8' }}>
+              Seçilen Koordinat
             </span>
-          )
-        )}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+              <button
+                type="button"
+                onClick={handleCopyPopupCoords}
+                title="Koordinatı Kopyala"
+                style={{
+                  background: copiedPopup ? '#065f46' : '#1e293b',
+                  color: copiedPopup ? '#a7f3d0' : '#cbd5e1',
+                  border: 'none',
+                  borderRadius: '4px',
+                  padding: '1px 6px',
+                  fontSize: '10px',
+                  cursor: 'pointer',
+                }}
+              >
+                {copiedPopup ? '✓' : 'Kopyala'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedCoordPopup(null)}
+                title="Kapat"
+                style={{
+                  background: 'transparent',
+                  color: '#94a3b8',
+                  border: 'none',
+                  fontSize: '12px',
+                  lineHeight: 1,
+                  padding: '1px 4px',
+                  cursor: 'pointer',
+                }}
+              >
+                ✕
+              </button>
+            </div>
+          </div>
 
-        {mapError && (
-          <span
+          <div
             style={{
-              background: 'rgba(127, 29, 29, 0.95)',
-              color: '#fecaca',
-              fontSize: '12px',
-              padding: '4px 10px',
-              borderRadius: '6px',
-              border: '1px solid #ef4444',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '2px',
+              fontSize: '11.5px',
+              fontFamily: 'monospace',
             }}
-            className="bg-red-950/95 text-red-200 text-xs px-2.5 py-1 rounded border border-red-500"
           >
-            Harita Uyarısı: {mapError}
-          </span>
-        )}
-      </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px' }}>
+              <span style={{ color: '#94a3b8' }}>Enlem:</span>
+              <span style={{ color: '#f1f5f9', fontWeight: 600 }}>
+                {selectedCoordPopup.latitude}
+              </span>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px' }}>
+              <span style={{ color: '#94a3b8' }}>Boylam:</span>
+              <span style={{ color: '#f1f5f9', fontWeight: 600 }}>
+                {selectedCoordPopup.longitude}
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

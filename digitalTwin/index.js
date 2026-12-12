@@ -17,7 +17,11 @@ export {
   setWindFlowVisibility,
 } from './environment/EnvironmentLayer';
 export {
+  buildVisualLayersForCoordinate,
+  computeAnimatedWindParticles,
+  createCirclePolygonCoords,
   createDirectionalRayCoords,
+  createWindyStreamlineCoords,
   FALLBACK_POLLUTION_POINTS_GEOJSON,
   FALLBACK_SOLAR_RAYS_GEOJSON,
   normalizeExternalEnvironmentData,
