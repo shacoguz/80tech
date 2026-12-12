@@ -87,7 +87,7 @@ def _call_gemini(prompt: str) -> str | None:
         from google import genai  # type: ignore
 
         client = genai.Client(api_key=api_key)
-        model_name = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+        model_name = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
         response = client.models.generate_content(model=model_name, contents=prompt)
         text = getattr(response, "text", None)
         return text.strip() if isinstance(text, str) and text.strip() else None

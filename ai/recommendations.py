@@ -9,43 +9,108 @@ from dotenv import load_dotenv
 load_dotenv()
 
 
+def _compute_topic_scores(analysis_summary: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Compute 0-100 scores for solar benefit, wind airflow openness, and pollution mitigation."""
+    zones = []
+    top_solar = []
+    if isinstance(analysis_summary, dict):
+        zones = analysis_summary.get("zones") or analysis_summary.get("records") or []
+        top_solar = analysis_summary.get("top_solar") or analysis_summary.get("solar_rankings") or []
+
+    # 1) Solar energy benefit score (0-100)
+    solar_score = 78.0
+    if isinstance(top_solar, list) and top_solar and isinstance(top_solar[0], dict):
+        raw_solar = top_solar[0].get("suitability_score", solar_score)
+        if raw_solar is not None:
+            solar_score = float(raw_solar)
+    solar_score = max(0.0, min(100.0, round(solar_score, 1)))
+
+    # 2) Wind corridor / ventilation openness (0-100) & Pollution priority (0-100)
+    if isinstance(zones, list) and zones and isinstance(zones[0], dict):
+        winds = [float(z["wind_speed_ms"]) for z in zones if z.get("wind_speed_ms") is not None]
+        risks = [float(z["eco_risk_score"]) for z in zones if z.get("eco_risk_score") is not None]
+        aqis = [float(z["aqi"]) for z in zones if z.get("aqi") is not None]
+
+        avg_wind = sum(winds) / len(winds) if winds else 2.2
+        avg_risk = sum(risks) / len(risks) if risks else 55.0
+        avg_aqi = sum(aqis) / len(aqis) if aqis else 110.0
+
+        # Higher score = better airflow/openness; lower score = wind blocked / stagnant air risk
+        wind_openness_score = max(0.0, min(100.0, round((avg_wind / 5.5) * 100.0, 1)))
+        pollution_priority_score = max(
+            0.0, min(100.0, round(0.6 * avg_risk + 0.4 * min(100.0, (avg_aqi / 200.0) * 100.0), 1))
+        )
+    else:
+        wind_openness_score = 40.0
+        pollution_priority_score = 65.0
+
+    return [
+        {
+            "topic": "solar_energy_benefit",
+            "label": "Güneş Enerjisi Kurulum Faydası",
+            "score_0_100": solar_score,
+            "rationale": "Uygun çatı alanı, ışınım değeri ve yıllık CO2 azaltım potansiyeline göre 0-100 puan.",
+        },
+        {
+            "topic": "wind_corridor_openness",
+            "label": "Rüzgar Akımı ve Havalanma Açıklığı",
+            "score_0_100": wind_openness_score,
+            "rationale": "Rüzgar hızı ve yapılaşma geçirgenliği; düşük skor rüzgarın kesilip hava birikimine işaret eder.",
+        },
+        {
+            "topic": "air_pollution_mitigation_priority",
+            "label": "Hava Kirliliği İyileştirme Önceliği",
+            "score_0_100": pollution_priority_score,
+            "rationale": "AQI, PM2.5, NO2 ve eko-risk seviyesine göre müdahale aciliyeti (0-100).",
+        },
+    ]
+
+
 def build_mock_recommendations(
     analysis_summary: dict[str, Any] | None = None,
     forecast_summary: dict[str, Any] | None = None,
     max_items: int = 3,
 ) -> dict[str, Any]:
-    """Generate deterministic mock recommendations when LLM keys or upstream inputs are absent."""
+    """Generate deterministic urban sustainability recommendations when LLM is unavailable."""
     trend = "decreasing"
     if isinstance(forecast_summary, dict):
         trend = str(forecast_summary.get("trend", trend))
 
-    domain_hint = ""
-    if isinstance(analysis_summary, dict):
-        domain_hint = str(analysis_summary.get("metric_name") or analysis_summary.get("domain") or "").strip()
-
-    prefix = f"[{domain_hint}] " if domain_hint else ""
+    topic_scores = _compute_topic_scores(analysis_summary)
 
     catalog: list[dict[str, Any]] = [
         {
             "id": "rec-1",
-            "title": f"{prefix}Tepe tüketim saatlerinde yük kaydırma",
-            "action": "Yoğun saatlerdeki gereksiz yükleri veya işlemleri düşük yoğunluklu zaman dilimine kaydır.",
-            "estimated_impact": "10-18% azalma",
+            "topic": "wind_corridor_and_urbanization",
+            "title": "Rüzgar Akımı Kesilmesini ve Çarpık Kentleşmeyi Önleme",
+            "action": (
+                "Rüzgar hızının düşük kaldığı ve yoğun/çarpık yapılaşmanın hava akımını kestiği bölgelerde "
+                "hakim rüzgar yönünü tıkayan yüksek ve bitişik bloklaşmayı sınırla; bina kademelendirmesi ve açık havalanma koridorları oluştur."
+            ),
+            "estimated_impact": "Durgun hava cebi ve kirletici birikiminde %15-25 azalma",
             "priority": "high",
         },
         {
             "id": "rec-2",
-            "title": f"{prefix}Anomali ve sapma eşik uyarısı tanımla",
-            "action": "Tahmin bandının (upper_bound) üzerine çıkan günlük değerler için otomatik kontrol eşiği belirle.",
-            "estimated_impact": "Erken müdahale",
-            "priority": "medium",
+            "topic": "air_pollution_reduction",
+            "title": "AQI / PM2.5 / NO2 Oranlarına Göre Kirlilik İyileştirme",
+            "action": (
+                "Yüksek kirlilik ve risk skoru görülen bölgelerde ağır/eski emisyonlu araç trafiğini sınırla, "
+                "sanayi ve kavşak noktalarında filtreleme ile yoğun yapraklı tampon yeşil kuşaklar kur."
+            ),
+            "estimated_impact": "PM2.5 ve NO2 piklerinde %12-20 düşüş",
+            "priority": "high",
         },
         {
             "id": "rec-3",
-            "title": f"{prefix}Düşük verimli adımları sadeleştir",
-            "action": "Eğilim 'increasing' ise en yüksek katkı veren kaynak kalemini öncelikli iyileştirme listesine al.",
-            "estimated_impact": "8-15% verimlilik",
-            "priority": "high" if trend == "increasing" else "medium",
+            "topic": "solar_energy_deployment",
+            "title": "Güneş Enerjisi Uygunluk Skoruna Göre GES Kurulumu",
+            "action": (
+                "Güneş enerjisi uygunluk puanı yüksek geniş çatı ve tesis alanlarında güneş enerjisi kurulumunu "
+                "önceliklendirerek şebeke yükünü ve karbon emisyonunu azalt."
+            ),
+            "estimated_impact": "Yüksek CO2 azaltımı ve temiz enerji üretimi",
+            "priority": "medium" if trend == "decreasing" else "high",
         },
     ]
 
@@ -54,6 +119,11 @@ def build_mock_recommendations(
         "is_mock": True,
         "provider": "mock",
         "trend": trend,
+        "topic_scores": topic_scores,
+        "urban_airflow_assessment": (
+            "Rüzgar hızı düşükken yoğun yapılaşmaya çarpan hava akımı yavaşlar ve kirleticiler "
+            "bölgede birikebilir; çarpık kentleşme yerine rüzgar koridorları ve dengeli yapı yoğunluğu gerekir."
+        ),
         "recommendations": catalog[: max(1, max_items)],
     }
 
@@ -61,17 +131,26 @@ def build_mock_recommendations(
 def _build_prompt(
     analysis_summary: dict[str, Any] | None,
     forecast_summary: dict[str, Any] | None,
+    topic_scores: list[dict[str, Any]],
     max_items: int,
 ) -> str:
     payload = {
-        "analysis": analysis_summary or {"note": "mock_analysis_placeholder"},
-        "forecast": forecast_summary or {"note": "mock_forecast_placeholder"},
+        "analysis": analysis_summary or {"note": "no_analysis_provided"},
+        "forecast": forecast_summary or {"note": "no_forecast_provided"},
+        "baseline_topic_scores": topic_scores,
         "max_items": max_items,
     }
     return (
-        "Aşağıdaki analiz ve tahmin verisine göre kısa, uygulanabilir ve ölçülebilir öneriler üret. "
-        "Yalnızca şu JSON şemasına uyan geçerli bir JSON döndür:\n"
-        '{"recommendations": [{"id": "rec-1", "title": "...", "action": "...", "estimated_impact": "...", "priority": "high|medium|low"}]}\n'
+        "Sen EcoTwin AI çevre ve kentsel planlama asistanısın. Verilen analiz ve tahmin verilerine göre:\n"
+        "1) Her konu için 0-100 arası puan ve kısa açıklama ver: güneş enerjisi kurulum faydası, "
+        "rüzgar akımı/havalanma açıklığı ve hava kirliliği iyileştirme önceliği.\n"
+        "2) Rüzgarın hızı/akışının yapılaşmaya çarparak kesilmesinin nasıl kirli hava birikimine yol açtığını "
+        "ve çarpık kentleşmenin nasıl önleneceğini açıkla.\n"
+        "3) Hava kirliliği oranlarına (AQI, PM2.5, NO2, risk skoru) göre somut iyileştirme önerileri üret.\n"
+        "Sadece aşağıdaki şemaya uyan geçerli bir JSON döndür:\n"
+        '{"topic_scores": [{"topic": "...", "label": "...", "score_0_100": 0, "rationale": "..."}], '
+        '"urban_airflow_assessment": "...", '
+        '"recommendations": [{"id": "rec-1", "topic": "...", "title": "...", "action": "...", "estimated_impact": "...", "priority": "high|medium|low"}]}\n'
         f"Veri:\n{json.dumps(payload, ensure_ascii=False, default=str)}"
     )
 
@@ -84,7 +163,7 @@ def _call_gemini(prompt: str) -> str | None:
         from google import genai  # type: ignore
 
         client = genai.Client(api_key=api_key)
-        model_name = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+        model_name = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
         response = client.models.generate_content(model=model_name, contents=prompt)
         return getattr(response, "text", None)
     except Exception:
@@ -113,7 +192,7 @@ def _call_openai(prompt: str) -> str | None:
         return None
 
 
-def _parse_llm_json(raw_text: str | None) -> list[dict[str, Any]] | None:
+def _parse_llm_payload(raw_text: str | None) -> dict[str, Any] | None:
     if not raw_text:
         return None
     cleaned = raw_text.strip()
@@ -122,9 +201,8 @@ def _parse_llm_json(raw_text: str | None) -> list[dict[str, Any]] | None:
         cleaned = "\n".join(lines).strip()
     try:
         parsed = json.loads(cleaned)
-        items = parsed.get("recommendations") if isinstance(parsed, dict) else None
-        if isinstance(items, list) and len(items) > 0:
-            return items
+        if isinstance(parsed, dict) and isinstance(parsed.get("recommendations"), list) and parsed["recommendations"]:
+            return parsed
     except Exception:
         return None
     return None
@@ -138,10 +216,12 @@ def generate_recommendations(
     force_mock: bool = False,
 ) -> dict[str, Any]:
     """
-    Produce actionable recommendations from analysis and forecast outputs.
-    Falls back to mock recommendations cleanly if `force_mock=True` or no API key/response is available.
+    Produce 0-100 topic scores, airflow/urbanization assessment, and pollution/solar recommendations.
+    Falls back cleanly to mock recommendations if `force_mock=True` or no API key/response is available.
     """
     bounded_max = max(1, min(max_items, 10))
+    topic_scores = _compute_topic_scores(analysis_summary)
+
     if force_mock or (analysis_summary is None and forecast_summary is None):
         return build_mock_recommendations(
             analysis_summary=analysis_summary,
@@ -149,7 +229,7 @@ def generate_recommendations(
             max_items=bounded_max,
         )
 
-    prompt = _build_prompt(analysis_summary, forecast_summary, bounded_max)
+    prompt = _build_prompt(analysis_summary, forecast_summary, topic_scores, bounded_max)
 
     providers: list[str]
     if prefer_provider == "gemini":
@@ -161,13 +241,15 @@ def generate_recommendations(
 
     for provider in providers:
         raw_out = _call_gemini(prompt) if provider == "gemini" else _call_openai(prompt)
-        parsed_items = _parse_llm_json(raw_out)
-        if parsed_items:
+        parsed = _parse_llm_payload(raw_out)
+        if parsed:
             return {
                 "status": "ok",
                 "is_mock": False,
                 "provider": provider,
-                "recommendations": parsed_items[:bounded_max],
+                "topic_scores": parsed.get("topic_scores") or topic_scores,
+                "urban_airflow_assessment": parsed.get("urban_airflow_assessment", ""),
+                "recommendations": parsed["recommendations"][:bounded_max],
             }
 
     fallback = build_mock_recommendations(
@@ -182,5 +264,6 @@ def generate_recommendations(
 if __name__ == "__main__":
     sample = generate_recommendations(force_mock=True, max_items=3)
     print("Mock recommendations status:", sample["status"], "| is_mock:", sample["is_mock"])
+    print("Topic scores:", sample["topic_scores"])
     for item in sample["recommendations"]:
         print(item)
