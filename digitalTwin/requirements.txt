@@ -1,0 +1,11 @@
+# [DIGITALTWIN] Module Dependencies (CityCo)
+# Bu modül JavaScript / React tabanlıdır; harici Python paketi gerektirmez.
+# Frontend entegrasyonu sırasında kurulması gereken NPM paketleri:
+#   npm install maplibre-gl@^5.24.1 react@^18.2.0 react-dom@^18.2.0
+#
+# Gerekli Çalışma Ortamı:
+#   - Node.js >= 18.0.0
+#   - Vite >= 5.0.0 (test ekranı: twin-preview, Vite 8)
+#   - maplibre-gl >= 5.24.1
+#   - react >= 18.2.0
+#   - react-dom >= 18.2.0

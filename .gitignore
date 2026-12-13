@@ -1,0 +1,12 @@
+.env
+ai/.env
+.venv/
+venv/
+__pycache__/
+*.pyc
+# Node / build çıktıları (tüm alt projeler)
+node_modules/
+dist/
+
+# CityCo.bat calisma zamani (PID kayitlari ve gunlukler)
+.cityco/

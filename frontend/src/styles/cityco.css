@@ -1,0 +1,218 @@
+@import "tailwindcss";
+
+:root {
+  --city-white: #ffffff;
+  --city-surface: #f4fbf8;
+  --city-green: #0f9d58;
+  --city-green-dark: #065f46;
+  --city-blue: #1a73e8;
+  --city-blue-dark: #0d47a1;
+  --city-ink: #0f172a;
+  --city-muted: #475569;
+  --city-border: #bfdbfe;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  margin: 0;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  background-color: var(--city-white);
+  color: var(--city-ink);
+  overflow-x: hidden;
+}
+
+.cityco-stage-track {
+  position: relative;
+  min-height: 195vh;
+}
+
+.cityco-sticky-viewport {
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  width: 100%;
+  overflow: hidden;
+  /* --stage-p: kaydırma ilerlemesi (0 = açılış, 1 = harita). App.jsx yalnızca bu değişkeni günceller. */
+  --stage-p: 0;
+  --hero-p: clamp(0, calc(var(--stage-p) / 0.9), 1);
+  background: #020617;
+}
+
+/* Açılış ekranı: opak, haritanın üstünde (z 20) bir "perde". Yukarı kayarken altındaki harita açılır; iki katman
+   hiçbir zaman yarı saydam üst üste binmez. Yalnızca transform/opacity: bulanıklık (filter: blur) yok. */
+.cityco-hero-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  color: #fff;
+  background: #020617;
+  transform: translate3d(0, calc(var(--hero-p) * -100%), 0);
+  will-change: transform;
+  box-shadow: 0 18px 50px rgba(2, 6, 23, 0.45);
+  contain: layout paint;
+}
+
+.cityco-hero-media {
+  position: absolute;
+  inset: -4% 0 0 0;
+  transform: translate3d(0, calc(var(--hero-p) * 32%), 0);
+  will-change: transform;
+}
+
+.cityco-hero-image {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 30%;
+  /* Sabit renk düzenlemesi (animasyonsuz): daha canlı deniz/kara tonları, net kontrast. */
+  filter: saturate(1.12) contrast(1.08) brightness(0.9);
+}
+
+.cityco-hero-scrim {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(ellipse 70% 55% at 50% 52%, rgba(2, 6, 23, 0.58) 0%, rgba(2, 6, 23, 0.28) 55%, rgba(2, 6, 23, 0) 100%),
+    linear-gradient(180deg, rgba(2, 6, 23, 0.55) 0%, rgba(2, 6, 23, 0.05) 26%, rgba(2, 6, 23, 0.1) 62%, rgba(2, 6, 23, 0.82) 100%);
+  pointer-events: none;
+}
+
+.cityco-hero-content {
+  opacity: clamp(0, calc(1 - var(--hero-p) * 2.4), 1);
+  transform: translate3d(0, calc(var(--hero-p) * -8vh), 0);
+  /* Kendi GPU katmanı: kaydırırken metin ve gölgeleri yeniden boyanmaz, yalnızca birleştirilir. */
+  will-change: transform, opacity;
+}
+
+.cityco-hero-title {
+  background: linear-gradient(100deg, #ffffff 0%, #e2fbef 45%, #bfe3ff 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 4px 24px rgba(2, 6, 23, 0.45));
+}
+
+.cityco-hero-arrow {
+  animation: cityco-cue 1.8s ease-in-out infinite;
+}
+
+@keyframes cityco-cue {
+  0%, 100% { transform: translateY(0); opacity: 0.75; }
+  50% { transform: translateY(6px); opacity: 1; }
+}
+
+.cityco-map-layer {
+  position: relative;
+  z-index: 10;
+  min-height: 100vh;
+  background: linear-gradient(180deg, rgba(240, 253, 244, 0.99) 0%, rgba(239, 246, 255, 1) 100%);
+  transform: translate3d(0, calc((1 - var(--hero-p)) * 9vh), 0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  .cityco-stage-track {
+    min-height: auto;
+  }
+
+  .cityco-sticky-viewport {
+    position: relative;
+    height: auto;
+    overflow: visible;
+  }
+
+  .cityco-hero-layer {
+    position: relative;
+    min-height: 100vh;
+  }
+
+  .cityco-hero-layer,
+  .cityco-hero-media,
+  .cityco-hero-content,
+  .cityco-map-layer {
+    transform: none !important;
+    opacity: 1 !important;
+  }
+
+  .cityco-hero-arrow {
+    animation: none;
+  }
+}
+/* Harita lisans satırı (MapLibre attribution) sol alta alınır: sağ alttaki "Seçilen Koordinat" kutusunun altında
+   kalıp kesilmesin ve okunabilir olsun. */
+.cityco-map-frame .maplibregl-ctrl-bottom-right {
+  right: auto;
+  left: 0;
+}
+
+.cityco-map-frame .maplibregl-ctrl-attrib {
+  margin: 0 0 6px 6px !important;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.85);
+  font-size: 11px;
+}
+
+/* CityMap3D kök öğesinde satır içi min-height: 520px var; çerçeve daha kısaysa haritanın alt kısmı (lisans satırı,
+   koordinat kutusu) kesiliyordu. Harita çerçevenin yüksekliğine uyar; MapLibre kendi ResizeObserver'ı ile yeniden boyutlanır. */
+.cityco-map-host > div,
+.cityco-map-host .maplibregl-map {
+  min-height: 0 !important;
+  height: 100% !important;
+}
+
+/* Sağdaki konum bilgi paneli açıkken MapLibre gezinme düğmeleri ve küre düğmesi panelin soluna alınır. */
+.cityco-map-frame.has-info-panel .maplibregl-ctrl-top-right {
+  right: calc(var(--cityco-panel-offset) - 10px);
+}
+
+.cityco-map-frame.has-info-panel .cityco-globe-button {
+  right: var(--cityco-panel-offset) !important;
+}
+
+/* Sohbet balonu/penceresi küçük bir giriş animasyonuyla açılır. */
+@keyframes cityco-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.cityco-chat-window {
+  animation: cityco-pop-in 180ms ease-out;
+  transform-origin: bottom right;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cityco-chat-window {
+    animation: none;
+  }
+}
+
+/* Harita üstü katman düğmeleri, bilgi paneli ve gezinme düğmeleriyle çakışmasın: gerekirse alt satıra geçer. */
+.cityco-map-frame.has-info-panel .cityco-map-controls {
+  max-width: calc(100% - var(--cityco-panel-offset) - 56px) !important;
+}
+
+/* Bilgi paneli alt kısımda sohbet balonuna yer bırakır; küçük ekranlarda haritanın yarısından fazlasını kaplamaz. */
+.cityco-info-panel-slot {
+  max-height: calc(100% - 96px);
+}
+
+@media (max-width: 639px) {
+  .cityco-info-panel-slot {
+    max-height: 56%;
+  }
+}

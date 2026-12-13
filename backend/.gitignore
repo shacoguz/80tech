@@ -1,0 +1,8 @@
+# Backend-local ignores (root .gitignore does not exist yet)
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.env
+.cache/
