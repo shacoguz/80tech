@@ -1,10 +1,10 @@
 {
-  "name": "ecotwin-digital-twin",
+  "name": "cityco-digital-twin",
   "version": "1.0.0",
   "private": true,
-  "description": "EcoTwin AI 3D Digital Twin Map Module",
+  "description": "CityCo 3D Digital Twin Map Module",
   "dependencies": {
-    "maplibre-gl": "^5.0.0"
+    "maplibre-gl": "^5.24.1"
   },
   "peerDependencies": {
     "react": "^18.2.0",

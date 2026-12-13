@@ -1,0 +1,22 @@
+{
+  "name": "cityco-twin-preview",
+  "private": true,
+  "version": "0.1.0",
+  "description": "CityCo DigitalTwin geçici geliştirici test ekranı (nihai frontend değildir)",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "node --test tests/"
+  },
+  "dependencies": {
+    "maplibre-gl": "^5.24.1",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^6.3.1",
+    "vite": "^8.4.2"
+  }
+}

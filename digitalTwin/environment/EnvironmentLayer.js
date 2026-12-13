@@ -11,7 +11,7 @@ export const ENVIRONMENT_LAYER_OPTIONS = [
 export const FALLBACK_ENVIRONMENT_GEOJSON = {
   meta: {
     source: 'UserCoordinateSelection',
-    is_mock: true,
+    is_mock: false,
     is_simulated: false,
     timestamp: null,
   },
@@ -22,7 +22,7 @@ export const FALLBACK_ENVIRONMENT_GEOJSON = {
 export const FALLBACK_WIND_CORRIDORS_GEOJSON = {
   meta: {
     source: 'UserCoordinateSelection',
-    is_mock: true,
+    is_mock: false,
     is_simulated: false,
     timestamp: null,
   },
@@ -48,15 +48,21 @@ export function getEnvironmentFillColorExpression() {
   return [
     'interpolate',
     ['linear'],
-    ['coalesce', ['get', 'aqi'], 80],
-    50,
-    '#22c55e',
-    95,
-    '#eab308',
-    130,
-    '#f97316',
-    160,
-    '#ef4444',
+    ['coalesce', ['get', 'aqi'], -1],
+    -1,
+    '#94a3b8',
+    0,
+    '#50f0e6',
+    20,
+    '#50ccaa',
+    40,
+    '#f0e641',
+    60,
+    '#ff5050',
+    80,
+    '#960032',
+    100,
+    '#7d2181',
   ];
 }
 
@@ -115,17 +121,7 @@ export function registerEnvironmentLayers(
       source: 'ecotwin-pollution-points',
       paint: {
         'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 2, 11, 4, 15.6, 6],
-        'circle-color': [
-          'interpolate',
-          ['linear'],
-          ['coalesce', ['get', 'aqi'], 90],
-          50,
-          '#16a34a',
-          110,
-          '#d97706',
-          150,
-          '#dc2626',
-        ],
+        'circle-color': getEnvironmentFillColorExpression(), // Avrupa AQI ölçeği; veri yoksa gri
         'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 4, 0.5, 13, 2],
         'circle-stroke-color': '#ffffff',
       },
@@ -142,9 +138,10 @@ export function registerEnvironmentLayers(
         'text-field': [
           'concat',
           'AQI ',
-          ['to-string', ['coalesce', ['get', 'aqi'], 0]],
+          ['to-string', ['coalesce', ['get', 'aqi'], 'veri yok']],
           ' • PM2.5 ',
-          ['to-string', ['coalesce', ['get', 'pm25'], 0]],
+          ['to-string', ['coalesce', ['get', 'pm25'], 'veri yok']],
+          ' (CAMS model, temsili)',
         ],
         'text-font': ['Noto Sans Regular'],
         'text-size': 11,
@@ -220,10 +217,10 @@ export function registerEnvironmentLayers(
         'text-field': [
           'concat',
           '➤ ',
-          ['to-string', ['coalesce', ['get', 'wind_speed_ms'], 2.5]],
+          ['to-string', ['get', 'wind_speed_ms']],
           ' m/s (',
-          ['to-string', ['coalesce', ['get', 'wind_direction_deg'], 45]],
-          '°)',
+          ['to-string', ['get', 'wind_direction_deg']],
+          '° yönünden)',
         ],
         'text-font': ['Noto Sans Regular'],
         'text-size': 11,
@@ -400,9 +397,8 @@ export function registerEnvironmentLayers(
         'text-field': [
           'concat',
           '☀ ',
-          ['to-string', ['coalesce', ['get', 'solar_radiation_wm2'], 780]],
-          ' W/m² • UV ',
-          ['to-string', ['coalesce', ['get', 'uv_index'], 6]],
+          ['to-string', ['coalesce', ['get', 'solar_radiation_wm2'], 'veri yok']],
+          ' W/m² (anlık GHI)',
         ],
         'text-font': ['Noto Sans Regular'],
         'text-size': 11,
@@ -416,6 +412,54 @@ export function registerEnvironmentLayers(
       },
     });
   }
+}
+
+// Backend yeşil alan geometrileri (OSM'de kayıtlı; kayıt eksikliği oranı düşük gösterebilir)
+export function registerGreenAreaLayer(map, greenAreasGeoJson = { type: 'FeatureCollection', features: [] }, visible = false) {
+  const visibility = visible ? 'visible' : 'none';
+  if (!map.getSource('cityco-green-areas')) {
+    map.addSource('cityco-green-areas', { type: 'geojson', data: greenAreasGeoJson });
+  }
+  if (!map.getLayer('cityco-green-areas-fill')) {
+    map.addLayer({
+      id: 'cityco-green-areas-fill',
+      type: 'fill',
+      source: 'cityco-green-areas',
+      layout: { visibility },
+      paint: { 'fill-color': '#22c55e', 'fill-opacity': 0.16 },
+    });
+  }
+  if (!map.getLayer('cityco-green-areas-outline')) {
+    map.addLayer({
+      id: 'cityco-green-areas-outline',
+      type: 'line',
+      source: 'cityco-green-areas',
+      layout: { visibility },
+      paint: { 'line-color': '#4ade80', 'line-width': 1.2, 'line-opacity': 0.55 },
+    });
+  }
+}
+
+// Analiz dairesi (backend bina/gölge/yeşil alan yarıçapı)
+export function registerAnalysisAreaLayer(map) {
+  if (!map.getSource('cityco-analysis-area')) {
+    map.addSource('cityco-analysis-area', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+  }
+  if (!map.getLayer('cityco-analysis-area-outline')) {
+    map.addLayer({
+      id: 'cityco-analysis-area-outline',
+      type: 'line',
+      source: 'cityco-analysis-area',
+      paint: { 'line-color': '#e2e8f0', 'line-width': 1.2, 'line-dasharray': [3, 3], 'line-opacity': 0.6 },
+    });
+  }
+}
+
+export function setGreenAreaVisibility(map, visible) {
+  const vis = visible ? 'visible' : 'none';
+  ['cityco-green-areas-fill', 'cityco-green-areas-outline'].forEach((layerId) => {
+    if (map.getLayer(layerId)) map.setLayoutProperty(layerId, 'visibility', vis);
+  });
 }
 
 export function setAirPollutionVisibility(map, visible) {

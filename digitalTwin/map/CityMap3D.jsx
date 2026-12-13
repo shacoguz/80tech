@@ -1,18 +1,22 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Map, NavigationControl, setWorkerUrl } from 'maplibre-gl';
-import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
+import { Map, NavigationControl } from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import {
+  backendBuildingLayerId,
   FALLBACK_BUILDINGS_GEOJSON,
-  getBuildingColorExpression,
   registerBuildingLayer,
+  registerTexturedBuildingLayers,
+  setSelectedBuildingHighlight,
 } from '../buildings/BuildingLayer';
 import { registerBuildingTextures } from '../buildings/BuildingTextures';
 import {
   FALLBACK_ENVIRONMENT_GEOJSON,
   FALLBACK_WIND_CORRIDORS_GEOJSON,
+  registerAnalysisAreaLayer,
   registerEnvironmentLayers,
+  registerGreenAreaLayer,
   setAirPollutionVisibility,
+  setGreenAreaVisibility,
   setSolarRaysVisibility,
   setWindFlowVisibility,
 } from '../environment/EnvironmentLayer';
@@ -21,6 +25,7 @@ import {
   buildVisualLayersForCoordinate,
   computeAnimatedSolarParticles,
   computeAnimatedWindParticles,
+  createCirclePolygonCoords,
   FALLBACK_POLLUTION_POINTS_GEOJSON,
   FALLBACK_SOLAR_RAYS_GEOJSON,
   normalizeExternalEnvironmentData,
@@ -32,7 +37,17 @@ import {
   updateInterventionLayerState,
 } from '../interventions/InterventionLayer';
 
-setWorkerUrl(workerUrl);
+// OpenFreeMap binaları yalnızca görsel bağlamdır; backend analiz alanında bunlar gizlenir (çift çizim olmaz).
+const OSM_BUILDING_CONTEXT_LAYERS = [
+  'osm-bldg-ground-shadow',
+  'osm-bldg-plinth',
+  'osm-bldg-storefront',
+  'osm-bldg-house-body',
+  'osm-bldg-apt-body',
+  'osm-bldg-tower-body',
+  'osm-bldg-roof-terracotta',
+  'osm-bldg-roof-slate',
+];
 
 const OSM_BUILDING_INTERACTIVE_LAYERS = [
   'osm-bldg-house-body',
@@ -348,23 +363,11 @@ const GLOBE_SATELLITE_3D_STYLE = {
   ],
 };
 
-function estimatePolygonAreaM2(ringCoords) {
-  if (!Array.isArray(ringCoords) || ringCoords.length < 3) return 450;
-  let minLng = Infinity;
-  let maxLng = -Infinity;
-  let minLat = Infinity;
-  let maxLat = -Infinity;
-  for (const [lng, lat] of ringCoords) {
-    if (lng < minLng) minLng = lng;
-    if (lng > maxLng) maxLng = lng;
-    if (lat < minLat) minLat = lat;
-    if (lat > maxLat) maxLat = lat;
-  }
-  const midLatRad = (((minLat + maxLat) / 2) * Math.PI) / 180;
-  const widthM = (maxLng - minLng) * 111320 * Math.cos(midLatRad);
-  const heightM = (maxLat - minLat) * 110540;
-  return Math.max(120, Math.round(widthM * heightM * 0.72));
-}
+// Orijinal OpenFreeMap bina katman tasarımı, backend binaları için şablon olarak kullanılır.
+const OSM_BUILDING_TEMPLATES = GLOBE_SATELLITE_3D_STYLE.layers.filter((layer) =>
+  OSM_BUILDING_CONTEXT_LAYERS.includes(layer.id)
+);
+const BACKEND_BUILDING_LAYERS = OSM_BUILDING_TEMPLATES.map((layer) => backendBuildingLayerId(layer.id));
 
 export function CityMap3D({
   zonesGeoJson = FALLBACK_ENVIRONMENT_GEOJSON,
@@ -380,6 +383,7 @@ export function CityMap3D({
   initialPitch,
   initialBearing,
   isSimulated,
+  flyToTarget = null,
   onSimulationModeChange,
   onSelectLocation,
   onSelectBuilding,
@@ -394,6 +398,10 @@ export function CityMap3D({
   const selectedCoordRef = useRef(null);
   const windCurvesRef = useRef(null);
   const solarRaysRef = useRef(null);
+  const osmBaseFiltersRef = useRef(null);
+  const pendingFlyRef = useRef(null);
+  const lastProfilePointRef = useRef(null);
+  const mapLoadedRef = useRef(false);
 
   const [selectedBuildingId, setSelectedBuildingId] = useState(null);
   const [selectedCoordPopup, setSelectedCoordPopup] = useState(null);
@@ -401,6 +409,7 @@ export function CityMap3D({
 
   const [showWindFlow, setShowWindFlow] = useState(true);
   const [showAirPollution, setShowAirPollution] = useState(true);
+  const [showGreenAreas, setShowGreenAreas] = useState(false);
   const [showSolarRays, setShowSolarRays] = useState(true);
   const [isNightMode, setIsNightMode] = useState(false);
 
@@ -410,10 +419,14 @@ export function CityMap3D({
   const applyVisualsAroundCoordinate = (lng, lat, simMode = simulationModeRef.current) => {
     const map = mapRef.current;
 
+    // Yalnızca bu koordinata ait veri kullanılır; başka bir noktanın verisi buraya çizilmez.
+    const data = externalNormalizedRef.current;
+    const samePoint = !data?.point ||
+      (Math.abs(data.point.latitude - lat) < 1e-5 && Math.abs(data.point.longitude - lng) < 1e-5);
     const built = buildVisualLayersForCoordinate(
       lng,
       lat,
-      externalNormalizedRef.current,
+      samePoint ? data : null,
       simMode
     );
 
@@ -462,12 +475,72 @@ export function CityMap3D({
     return built.telemetry;
   };
 
-  useEffect(() => {
-    if (!externalEnvData) return;
-    const normalized = normalizeExternalEnvironmentData(externalEnvData);
+  // OpenFreeMap bağlam binalarını backend analiz dairesi içinde gizler (MapLibre 'distance' ifadesi).
+  const applyOsmContextMask = (map, normalized) => {
+    if (!osmBaseFiltersRef.current) {
+      osmBaseFiltersRef.current = {};
+      OSM_BUILDING_CONTEXT_LAYERS.forEach((id) => {
+        if (map.getLayer(id)) osmBaseFiltersRef.current[id] = map.getFilter(id) || null;
+      });
+    }
+    const hasBackendBuildings = (normalized?.buildingsGeoJson?.features?.length || 0) > 0
+      && !normalized?.buildingsGeoJson?.truncated;
+    Object.entries(osmBaseFiltersRef.current).forEach(([id, base]) => {
+      if (!map.getLayer(id)) return;
+      let filter = base;
+      if (hasBackendBuildings && normalized.point && normalized.analysisRadiusM) {
+        const outside = ['>', ['distance', {
+          type: 'Point', coordinates: [normalized.point.longitude, normalized.point.latitude],
+        }], normalized.analysisRadiusM];
+        filter = base ? ['all', base, outside] : outside;
+      }
+      try {
+        map.setFilter(id, filter);
+      } catch (_) {}
+    });
+  };
+
+  const applyProfileLayers = (normalized) => {
+    const map = mapRef.current;
+    if (!map || !map.getSource('ecotwin-buildings')) return;
+    const empty = { type: 'FeatureCollection', features: [] };
+    const isProfile = normalized?.kind === 'location_profile';
+    const buildingsSource = map.getSource('ecotwin-buildings');
+    if (buildingsSource) buildingsSource.setData(isProfile ? normalized.buildingsGeoJson : buildingsGeoJson);
+    const greenSource = map.getSource('cityco-green-areas');
+    if (greenSource) greenSource.setData(isProfile ? normalized.greenAreasGeoJson : empty);
+    const areaSource = map.getSource('cityco-analysis-area');
+    if (areaSource) {
+      areaSource.setData(isProfile && normalized.point && normalized.analysisRadiusM ? {
+        type: 'FeatureCollection',
+        features: [{
+          type: 'Feature',
+          properties: { radius_m: normalized.analysisRadiusM },
+          geometry: {
+            type: 'Polygon',
+            coordinates: createCirclePolygonCoords(normalized.point.longitude, normalized.point.latitude,
+              normalized.analysisRadiusM, 72),
+          },
+        }],
+      } : empty);
+    }
+    applyOsmContextMask(map, isProfile ? normalized : null);
+    // Aynı noktanın verisi yeniden uygulanırsa (ör. senaryo zamanı) kullanıcının bina seçimi korunur.
+    const pointKey = isProfile && normalized.point ? `${normalized.point.latitude},${normalized.point.longitude}` : null;
+    const samePoint = pointKey !== null && pointKey === lastProfilePointRef.current;
+    lastProfilePointRef.current = pointKey;
+    setSelectedBuildingId((prev) => (samePoint && prev ? prev : isProfile ? normalized.selectedBuildingId : null));
+  };
+
+  const ingestExternalData = (payload) => {
+    const normalized = normalizeExternalEnvironmentData(payload);
     if (!normalized) return;
     externalNormalizedRef.current = normalized;
-
+    if (normalized.point) {
+      selectedCoordRef.current = { ...normalized.point };
+      setSelectedCoordPopup({ ...normalized.point });
+    }
+    applyProfileLayers(normalized);
     if (selectedCoordRef.current) {
       applyVisualsAroundCoordinate(
         selectedCoordRef.current.longitude,
@@ -475,7 +548,41 @@ export function CityMap3D({
         simulationModeRef.current
       );
     }
+  };
+
+  useEffect(() => {
+    if (!externalEnvData) {
+      // Veri kaldırıldı (yeni konum yükleniyor veya hata): eski konumun binaları/görselleri gösterilmez.
+      if (externalNormalizedRef.current) {
+        externalNormalizedRef.current = null;
+        applyProfileLayers(null);
+        if (selectedCoordRef.current) {
+          applyVisualsAroundCoordinate(selectedCoordRef.current.longitude, selectedCoordRef.current.latitude);
+        }
+      }
+      return;
+    }
+    ingestExternalData(externalEnvData);
   }, [externalEnvData]);
+
+  const flyCamera = (target) => {
+    const map = mapRef.current;
+    if (!map || !target) return;
+    map.flyTo({
+      center: [target.longitude, target.latitude],
+      zoom: target.zoom ?? 16.2,
+      pitch: target.pitch ?? 54,
+      bearing: target.bearing ?? -22,
+      duration: target.duration ?? 2600,
+      essential: true,
+    });
+  };
+
+  useEffect(() => {
+    if (!flyToTarget) return;
+    if (mapLoadedRef.current) flyCamera(flyToTarget);
+    else pendingFlyRef.current = flyToTarget;
+  }, [flyToTarget]);
 
   useEffect(() => {
     if (!dataEndpointUrl) return;
@@ -488,17 +595,7 @@ export function CityMap3D({
       })
       .then((payload) => {
         if (isCancelled) return;
-        const normalized = normalizeExternalEnvironmentData(payload);
-        if (!normalized) return;
-        externalNormalizedRef.current = normalized;
-
-        if (selectedCoordRef.current) {
-          applyVisualsAroundCoordinate(
-            selectedCoordRef.current.longitude,
-            selectedCoordRef.current.latitude,
-            simulationModeRef.current
-          );
-        }
+        ingestExternalData(payload);
       })
       .catch(() => {});
 
@@ -509,17 +606,7 @@ export function CityMap3D({
 
   useEffect(() => {
     const handleCustomExternalData = (event) => {
-      const normalized = normalizeExternalEnvironmentData(event?.detail);
-      if (!normalized) return;
-      externalNormalizedRef.current = normalized;
-
-      if (selectedCoordRef.current) {
-        applyVisualsAroundCoordinate(
-          selectedCoordRef.current.longitude,
-          selectedCoordRef.current.latitude,
-          simulationModeRef.current
-        );
-      }
+      ingestExternalData(event?.detail);
     };
 
     window.addEventListener('ecotwin:external-data', handleCustomExternalData);
@@ -559,18 +646,18 @@ export function CityMap3D({
     if (!map) return;
 
     const suffix = isNightMode ? 'night' : 'day';
-    if (map.getLayer('osm-bldg-storefront')) {
-      map.setPaintProperty('osm-bldg-storefront', 'fill-extrusion-pattern', `storefront-${suffix}`);
-    }
-    if (map.getLayer('osm-bldg-house-body')) {
-      map.setPaintProperty('osm-bldg-house-body', 'fill-extrusion-pattern', `facade-house-${suffix}`);
-    }
-    if (map.getLayer('osm-bldg-apt-body')) {
-      map.setPaintProperty('osm-bldg-apt-body', 'fill-extrusion-pattern', `facade-apt-${suffix}`);
-    }
-    if (map.getLayer('osm-bldg-tower-body')) {
-      map.setPaintProperty('osm-bldg-tower-body', 'fill-extrusion-pattern', `facade-tower-${suffix}`);
-    }
+    [
+      ['osm-bldg-storefront', 'storefront'],
+      ['osm-bldg-house-body', 'facade-house'],
+      ['osm-bldg-apt-body', 'facade-apt'],
+      ['osm-bldg-tower-body', 'facade-tower'],
+    ].forEach(([layerId, pattern]) => {
+      [layerId, backendBuildingLayerId(layerId)].forEach((id) => {
+        if (map.getLayer(id)) {
+          map.setPaintProperty(id, 'fill-extrusion-pattern', `${pattern}-${suffix}`);
+        }
+      });
+    });
     if (map.getLayer('satellite-base')) {
       map.setPaintProperty('satellite-base', 'raster-brightness-max', isNightMode ? 0.32 : 0.94);
     }
@@ -722,6 +809,8 @@ export function CityMap3D({
     });
 
     map.on('load', () => {
+      registerGreenAreaLayer(map, undefined, false);
+      registerAnalysisAreaLayer(map);
       registerEnvironmentLayers(
         map,
         zonesGeoJson,
@@ -735,7 +824,9 @@ export function CityMap3D({
         if (onSelectBuilding) {
           onSelectBuilding(buildingData);
         }
-      });
+      }, BACKEND_BUILDING_LAYERS);
+      // Orijinal dokulu bina görünümü backend binalarına uygulanır (çevre katmanlarının altına).
+      registerTexturedBuildingLayers(map, OSM_BUILDING_TEMPLATES, 'ecotwin-env-fill');
 
       registerInterventionLayers(
         map,
@@ -745,6 +836,23 @@ export function CityMap3D({
           if (onSelectIntervention) onSelectIntervention(item);
         }
       );
+
+      mapLoadedRef.current = true;
+      if (pendingFlyRef.current) {
+        flyCamera(pendingFlyRef.current);
+        pendingFlyRef.current = null;
+      }
+
+      if (externalNormalizedRef.current) {
+        applyProfileLayers(externalNormalizedRef.current);
+        if (selectedCoordRef.current) {
+          applyVisualsAroundCoordinate(
+            selectedCoordRef.current.longitude,
+            selectedCoordRef.current.latitude,
+            simulationModeRef.current
+          );
+        }
+      }
 
       if (!map.getSource('ecotwin-selected-point')) {
         map.addSource('ecotwin-selected-point', {
@@ -824,61 +932,44 @@ export function CityMap3D({
       map.getCanvas().style.cursor = 'crosshair';
 
       map.on('click', (e) => {
+        // Backend binasına tıklama: yalnızca bina seçimi (registerBuildingLayer işler), konum değişmez.
+        const backendLayers = ['ecotwin-buildings-3d', ...BACKEND_BUILDING_LAYERS].filter((id) => map.getLayer(id));
+        const backendHits = backendLayers.length
+          ? map.queryRenderedFeatures(e.point, { layers: backendLayers })
+          : [];
+        if (backendHits.length > 0) return;
+
         const latitude = Number(e.lngLat.lat.toFixed(6));
         const longitude = Number(e.lngLat.lng.toFixed(6));
 
         selectedCoordRef.current = { latitude, longitude };
         setSelectedCoordPopup({ latitude, longitude });
         setCopiedPopup(false);
+        setSelectedBuildingId(null);
+        // Yeni konumun verisi gelene kadar eski konumun backend binaları ve yeşil alanları gösterilmez.
+        externalNormalizedRef.current = null;
+        applyProfileLayers(null);
 
+        // Yeni konumun verisi gelene kadar eski konumun görselleri temizlenir (veri uydurulmaz).
         const telemetry = applyVisualsAroundCoordinate(
           longitude,
           latitude,
           simulationModeRef.current
         );
 
-        const osmBuildingHits = map.queryRenderedFeatures(e.point, {
+        // OpenFreeMap binası yalnızca görsel bağlamdır; backend tarafından analiz edilmiş bina değildir.
+        const contextHits = map.queryRenderedFeatures(e.point, {
           layers: OSM_BUILDING_INTERACTIVE_LAYERS.filter((id) => map.getLayer(id)),
         });
-
-        let selectedTargetLabel = null;
-        if (osmBuildingHits.length > 0) {
-          const bFeature = osmBuildingHits[0];
-          const bProps = bFeature.properties || {};
-          const heightM = Number(bProps.render_height || 8);
-          const ring =
-            bFeature.geometry?.type === 'Polygon'
-              ? bFeature.geometry.coordinates[0]
-              : [];
-          const estArea = estimatePolygonAreaM2(ring);
-          const estCapacity = Math.round(estArea * 0.7 * 0.21);
-          selectedTargetLabel =
-            bProps.name ||
-            (heightM <= 11
-              ? 'Müstakil / Kiremit Çatılı Konut (3D)'
-              : heightM <= 24
-                ? 'Çok Katlı Apartman Bloğu (3D)'
-                : 'Cam Giydirme Yüksek Yapı (3D)');
-
-          if (onSelectBuilding) {
-            onSelectBuilding({
-              id: `osm-bldg-${bFeature.id || `${longitude}-${latitude}`}`,
-              name: selectedTargetLabel,
-              height_m: heightM,
-              rooftop_area_m2: estArea,
-              solar_suitability_score: heightM <= 35 ? 86 : 74,
-              estimated_capacity_kwp: estCapacity,
-              latitude,
-              longitude,
-              is_mock: false,
-            });
-          }
-        }
+        const selectedTargetLabel = contextHits.length > 0
+          ? 'OpenFreeMap bağlam binası (analiz için konum verisi yükleniyor)'
+          : null;
 
         const coordinateOutput = {
           ...telemetry,
           coordinates: [longitude, latitude],
           target_label: selectedTargetLabel,
+          pending_backend_data: true,
           timestamp: new Date().toISOString(),
         };
 
@@ -924,6 +1015,12 @@ export function CityMap3D({
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
+    setGreenAreaVisibility(map, showGreenAreas);
+  }, [showGreenAreas]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
     setSolarRaysVisibility(map, showSolarRays);
   }, [showSolarRays]);
 
@@ -931,11 +1028,7 @@ export function CityMap3D({
     const map = mapRef.current;
     if (!map || !map.getLayer('ecotwin-buildings-3d')) return;
 
-    map.setPaintProperty(
-      'ecotwin-buildings-3d',
-      'fill-extrusion-color',
-      getBuildingColorExpression(selectedBuildingId)
-    );
+    setSelectedBuildingHighlight(map, selectedBuildingId);
   }, [selectedBuildingId]);
 
   return (
@@ -1057,6 +1150,23 @@ export function CityMap3D({
             className="px-2.5 py-1 text-xs font-semibold rounded border transition-colors"
           >
             Hava Kirliliği: {showAirPollution ? 'Açık' : 'Kapalı'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowGreenAreas((prev) => !prev)}
+            style={{
+              padding: '5px 11px',
+              fontSize: '12px',
+              fontWeight: 600,
+              borderRadius: '6px',
+              cursor: 'pointer',
+              background: showGreenAreas ? '#14532d' : '#1e293b',
+              color: showGreenAreas ? '#bbf7d0' : '#94a3b8',
+              border: showGreenAreas ? '1px solid #4ade80' : '1px solid #334155',
+            }}
+            className="px-2.5 py-1 text-xs font-semibold rounded border transition-colors"
+          >
+            Yeşil Alan: {showGreenAreas ? 'Açık' : 'Kapalı'}
           </button>
 
           <button
