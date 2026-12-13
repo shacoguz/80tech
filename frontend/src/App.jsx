@@ -54,13 +54,6 @@ export default function App() {
     };
   }, [envData]);
 
-  const handleScrollToMap = () => {
-    const track = stageTrackRef.current;
-    if (!track) return;
-    const targetTop = track.offsetTop + Math.max(0, track.offsetHeight - window.innerHeight);
-    window.scrollTo({ top: targetTop, behavior: "smooth" });
-  };
-
   if (!envData) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-white text-sm font-medium text-slate-600">
@@ -74,7 +67,6 @@ export default function App() {
       <div ref={stageTrackRef} className="cityco-stage-track">
         <div className="cityco-sticky-viewport">
           <HeroSection
-            onScrollToMap={handleScrollToMap}
             locationName={envData.location.name}
             scrollProgress={scrollProgress}
           />
