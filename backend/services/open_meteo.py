@@ -33,6 +33,12 @@ CURRENT_VARIABLES = (
     "cloud_cover",
 )
 HOURLY_VARIABLES = CURRENT_VARIABLES
+# Additive current fields for the location info panel (same single request, no extra API call).
+# apparent_temperature: °C "feels like"; weather_code: WMO code; is_day: 1 if the sun is above the horizon
+# for this model time step; shortwave_radiation_instant: W/m² at the time step (not interval mean).
+EXTRA_CURRENT_VARIABLES = ("apparent_temperature", "weather_code", "is_day", "shortwave_radiation_instant")
+# Today's sun summary, always requested (forecast_days=1 without forecast -> only today).
+TODAY_DAILY_VARIABLES = ("sunshine_duration", "daylight_duration", "sunrise", "sunset")
 DAILY_VARIABLES = (
     "temperature_2m_max",
     "temperature_2m_min",
@@ -60,7 +66,7 @@ def build_params(latitude: float, longitude: float, include_forecast: bool, fore
     params: dict[str, Any] = {
         "latitude": latitude,
         "longitude": longitude,
-        "current": ",".join(CURRENT_VARIABLES),
+        "current": ",".join(CURRENT_VARIABLES + EXTRA_CURRENT_VARIABLES),
         "wind_speed_unit": "ms",
         "temperature_unit": "celsius",
         "precipitation_unit": "mm",
@@ -70,8 +76,31 @@ def build_params(latitude: float, longitude: float, include_forecast: bool, fore
     }
     if include_forecast:
         params["hourly"] = ",".join(HOURLY_VARIABLES)
-        params["daily"] = ",".join(DAILY_VARIABLES)
+        params["daily"] = ",".join(DAILY_VARIABLES + TODAY_DAILY_VARIABLES)
+    else:
+        params["daily"] = ",".join(TODAY_DAILY_VARIABLES)
     return params
+
+
+def _today_block(daily: dict[str, Any]) -> dict[str, Any] | None:
+    """Today's (index 0, local date) sunshine/daylight durations and sunrise/sunset; None if absent."""
+    dates = daily.get("time") if isinstance(daily, dict) else None
+    if not isinstance(dates, list) or not dates:
+        return None
+
+    def first(name: str) -> Any:
+        values = daily.get(name)
+        return values[0] if isinstance(values, list) and values else None
+
+    sunshine, daylight = _number(first("sunshine_duration")), _number(first("daylight_duration"))
+    sunrise, sunset = first("sunrise"), first("sunset")
+    return {
+        "date_local": dates[0],
+        "sunshine_duration_h": round(sunshine / 3600, 2) if sunshine is not None else None,
+        "daylight_duration_h": round(daylight / 3600, 2) if daylight is not None else None,
+        "sunrise_local": sunrise if isinstance(sunrise, str) else None,
+        "sunset_local": sunset if isinstance(sunset, str) else None,
+    }
 
 
 def _local_to_utc_iso(local_time: str | None, utc_offset_seconds: int) -> str | None:
@@ -130,17 +159,21 @@ async def fetch_weather(
 
     offset = int(payload.get("utc_offset_seconds") or 0)
     values = {name: _number(current.get(name)) for name in CURRENT_VARIABLES}
+    extra = {name: _number(current.get(name)) for name in EXTRA_CURRENT_VARIABLES}
 
     result: dict[str, Any] = {
         "current": values,
         "observation_time_utc": _local_to_utc_iso(current.get("time"), offset),
         "interval_s": current.get("interval") if isinstance(current.get("interval"), int) else None,
         "timezone": payload.get("timezone"),
+        "utc_offset_seconds": offset,
         "grid": {
             "latitude": _number(payload.get("latitude")),
             "longitude": _number(payload.get("longitude")),
             "elevation_m": _number(payload.get("elevation")),
         },
+        "extra": extra,
+        "today": _today_block(payload.get("daily") or {}),
         "forecast": None,
     }
 

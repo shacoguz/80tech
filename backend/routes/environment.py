@@ -20,6 +20,7 @@ from schemas import (
     Meta,
     ModelGrid,
     Solar,
+    TodaySun,
     WeatherExtras,
 )
 from services import air_quality_service as aq
@@ -48,6 +49,13 @@ CONTRACT_TO_OPEN_METEO = {
     "details.weather.precipitation_mm": "precipitation",
     "details.weather.cloud_cover_pct": "cloud_cover",
 }
+# Additive fields (backward compatible): contract field -> Open-Meteo current variable
+EXTRA_TO_OPEN_METEO = {
+    "details.weather.apparent_temperature_c": "apparent_temperature",
+    "details.weather.weather_code": "weather_code",
+    "details.weather.is_day": "is_day",
+    "details.weather.solar_radiation_instant_wm2": "shortwave_radiation_instant",
+}
 
 # contract field -> air quality service field
 CONTRACT_TO_AIR_QUALITY = {
@@ -70,6 +78,11 @@ UNITS = {
     "wind_gusts_ms": "m/s",
     "precipitation_mm": "mm",
     "cloud_cover_pct": "%",
+    "apparent_temperature_c": "°C",
+    "weather_code": "WMO code",
+    "solar_radiation_instant_wm2": "W/m²",
+    "sunshine_duration_h": "h",
+    "daylight_duration_h": "h",
     "shortwave_radiation_sum_mj_m2": "MJ/m²",
     "aqi": "European AQI (dimensionless index)",
     "pm25": aq.UGM3,
@@ -139,6 +152,10 @@ async def get_environment(
     for contract_field, variable in CONTRACT_TO_OPEN_METEO.items():
         field_status[contract_field] = "ok" if current.get(variable) is not None else "unavailable"
         field_sources[contract_field] = f"{open_meteo.SOURCE} - model"
+    extra = weather.get("extra") or {}
+    for contract_field, variable in EXTRA_TO_OPEN_METEO.items():
+        field_status[contract_field] = "ok" if extra.get(variable) is not None else "unavailable"
+        field_sources[contract_field] = f"{open_meteo.SOURCE} - model"
     for contract_field, name in CONTRACT_TO_AIR_QUALITY.items():
         if air_status == "disabled":
             field_status[contract_field] = "disabled"
@@ -189,12 +206,18 @@ async def get_environment(
             observation_time_utc=weather["observation_time_utc"],
             averaging_interval_s=interval,
             timezone=weather["timezone"],
+            utc_offset_seconds=weather.get("utc_offset_seconds"),
             model_grid=ModelGrid(**weather["grid"]),
             weather=WeatherExtras(
                 wind_gusts_ms=current["wind_gusts_10m"],
                 precipitation_mm=current["precipitation"],
                 cloud_cover_pct=current["cloud_cover"],
+                apparent_temperature_c=extra.get("apparent_temperature"),
+                weather_code=int(extra["weather_code"]) if extra.get("weather_code") is not None else None,
+                is_day=bool(extra["is_day"]) if extra.get("is_day") is not None else None,
+                solar_radiation_instant_wm2=extra.get("shortwave_radiation_instant"),
             ),
+            today=TodaySun(**weather["today"]) if weather.get("today") else None,
             field_status=field_status,
             field_sources=field_sources,
             units=UNITS,

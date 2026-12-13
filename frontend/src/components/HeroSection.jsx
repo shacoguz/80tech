@@ -1,57 +1,58 @@
-import React from "react";
-import { MapPin } from "lucide-react";
+import React, { memo } from "react";
+import { ChevronDown } from "lucide-react";
 
-export default function HeroSection({ locationName, scrollProgress = 0 }) {
-  const clamped = Math.max(0, Math.min(1, scrollProgress));
-  const translateYPct = -(clamped * 38);
-  const scaleValue = 1 + clamped * 0.06;
-  const opacityValue = 1 - clamped * 0.22;
-  const blurPx = clamped * 2.5;
+// Açılış ekranı: haritanın ÜSTÜNDE, opak ve bağımsız bir katmandır (harita, bilgi paneli ve harita düğmeleri
+// arkasından görünmez). Kaydırma animasyonu yalnızca CSS değişkeni --stage-p ile transform/opacity üzerinden
+// yapılır; bileşen kaydırma sırasında yeniden render edilmez.
+function HeroSection({ hidden = false }) {
+  const scrollToMap = () => {
+    const track = document.querySelector(".cityco-stage-track");
+    if (!track) return;
+    const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+    window.scrollTo({ top: track.offsetTop + track.offsetHeight - window.innerHeight, behavior: reduce ? "auto" : "smooth" });
+  };
 
   return (
-    <header
-      className="cityco-hero-layer px-6 py-8 text-white md:px-12"
-      style={{
-        backgroundImage: "url('/images/earth-hero.jpg')",
-        transform: `translate3d(0, ${translateYPct}%, 0) scale(${scaleValue})`,
-        opacity: opacityValue,
-        filter: `blur(${blurPx}px)`,
-        pointerEvents: clamped > 0.92 ? "none" : "auto"
-      }}
-    >
-      <div className="cityco-hero-scrim" aria-hidden="true" />
+    <header className="cityco-hero-layer" aria-hidden={hidden || undefined} style={hidden ? { visibility: "hidden" } : undefined}>
+      <div className="cityco-hero-media" aria-hidden="true">
+        <img src="/images/earth-hero.jpg" alt="" className="cityco-hero-image" decoding="async" fetchPriority="high" />
+        <div className="cityco-hero-scrim" />
+      </div>
 
-      <nav className="relative z-20 mx-auto flex w-full max-w-6xl items-center justify-between">
-        <a
-          href="#top"
-          className="text-4xl font-black tracking-tight text-white drop-shadow-lg transition hover:text-emerald-300 sm:text-5xl"
-        >
+      <nav className="cityco-hero-content relative z-10 mx-auto flex w-full max-w-6xl items-center px-6 pt-7 md:px-12">
+        <a href="#top" className="text-4xl font-black tracking-tight text-white sm:text-5xl" style={{ textShadow: "0 2px 18px rgba(2,6,23,0.55)" }}>
           cityco
         </a>
-
-        <div className="inline-flex items-center gap-2 rounded-full border border-emerald-300/45 bg-slate-950/65 px-4 py-1.5 text-sm font-medium text-emerald-100 backdrop-blur-md">
-          <MapPin className="h-4 w-4 text-sky-300" />
-          <span>{locationName}</span>
-        </div>
       </nav>
 
-      <div className="relative z-20 mx-auto my-auto flex max-w-3xl flex-col items-center py-16 text-center">
-        <h1 className="bg-gradient-to-r from-white via-emerald-100 to-sky-200 bg-clip-text text-5xl font-black tracking-tight text-transparent drop-shadow-md sm:text-6xl md:text-7xl">
-          Sizin için en iyisi
-        </h1>
-
-        <p className="mt-5 max-w-xl rounded-2xl bg-slate-950/50 px-5 py-3 text-base leading-relaxed text-slate-100 backdrop-blur-xs sm:text-lg">
-          Hava kalitesi, güneş enerjisi potansiyeli ve kentsel müdahale
-          senaryolarını tek ekranda inceleyin. Harita ekranına geçmek için
-          scroll tekerleğiyle aşağı kaydırın.
-        </p>
-      </div>
-
-      <div className="relative z-20 mx-auto flex w-full max-w-6xl items-center justify-center text-xs font-medium text-sky-100/95">
-        <span className="rounded-full bg-slate-950/55 px-4 py-1.5 backdrop-blur-xs">
-          Scroll ile adım adım kaydırın — ana ekran yukarı kayarken harita açılır
+      <div className="cityco-hero-content relative z-10 mx-auto flex w-full max-w-4xl flex-1 flex-col items-center justify-center px-6 text-center">
+        <span className="mb-5 inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/[0.06] px-3.5 py-1 text-[11px] font-semibold uppercase tracking-[0.18em] text-emerald-200/90">
+          <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+          Kentsel dijital ikiz
         </span>
+        <h1 className="cityco-hero-title text-5xl font-black tracking-tight sm:text-6xl md:text-7xl">Sizin için en iyisi</h1>
+        <p className="mt-6 max-w-2xl text-base leading-relaxed text-slate-200 sm:text-lg" style={{ textShadow: "0 1px 12px rgba(2,6,23,0.7)" }}>
+          Hava kalitesi, güneş potansiyeli ve yeşil alan verilerini gerçek kaynaklardan okuyun;{" "}
+          <span className="font-semibold text-white">ağaçlandırma ve güneş paneli senaryolarını</span> tek haritada test edin.
+        </p>
+        <div className="mt-6 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-xs font-medium text-slate-300/90">
+          <span>Open-Meteo</span><span className="text-slate-500">·</span>
+          <span>CAMS</span><span className="text-slate-500">·</span>
+          <span>OpenStreetMap</span><span className="text-slate-500">·</span>
+          <span>PVGIS</span>
+        </div>
       </div>
+
+      <button
+        type="button"
+        onClick={scrollToMap}
+        className="cityco-hero-content cityco-hero-cue relative z-10 mx-auto mb-8 flex flex-col items-center gap-1.5 text-sm font-medium text-slate-200 transition hover:text-white focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-emerald-300"
+      >
+        Keşfetmeye başlayın
+        <ChevronDown className="cityco-hero-arrow h-5 w-5" aria-hidden="true" />
+      </button>
     </header>
   );
 }
+
+export default memo(HeroSection);

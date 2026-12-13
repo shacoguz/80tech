@@ -260,3 +260,85 @@ async def fetch_elevation(
     block.update(elevation_m=value, retrieved_at_utc=_utc_now_iso())
     cache.set(key, block, ELEVATION_CACHE_TTL_S)
     return block
+
+
+# ------------------------------------------------------------------- Forward search
+
+SEARCH_CACHE_TTL_S = 24 * 3600
+
+
+def _parse_search_feature(feature: dict[str, Any]) -> dict[str, Any] | None:
+    geometry = feature.get("geometry") if isinstance(feature.get("geometry"), dict) else {}
+    coords = geometry.get("coordinates")
+    if geometry.get("type") != "Point" or not isinstance(coords, list) or len(coords) < 2:
+        return None
+    lon, lat = _float(coords[0]), _float(coords[1])
+    if lat is None or lon is None:
+        return None
+    props = feature.get("properties") if isinstance(feature.get("properties"), dict) else {}
+    address = props.get("address") if isinstance(props.get("address"), dict) else {}
+    fields = {field: _pick(address, keys)[0] for field, keys in ADDRESS_KEYS.items() if field != "building_name"}
+    bbox_raw = feature.get("bbox")
+    bbox = [_float(v) for v in bbox_raw] if isinstance(bbox_raw, list) and len(bbox_raw) == 4 else None
+    return {
+        "name": _text(props.get("name")),
+        "display_name": _text(props.get("display_name")),
+        "latitude": lat,
+        "longitude": lon,
+        "category": _text(props.get("category")),
+        "type": _text(props.get("type")),
+        "addresstype": _text(props.get("addresstype")),
+        "address": {**fields, "country": _text(address.get("country")),
+                    "country_code": (_text(address.get("country_code")) or "").upper() or None},
+        # GeoJSON bbox order: [west, south, east, north]
+        "bounding_box": bbox if bbox and None not in bbox else None,
+    }
+
+
+async def search_places(
+    client: httpx.AsyncClient, settings: Settings, query: str, limit: int, country_codes: str | None
+) -> dict[str, Any]:
+    """Forward geocoding (place name -> coordinates) via Nominatim /search.
+
+    Same app-wide 1 request/s limiter and identifying User-Agent as reverse geocoding; results are cached.
+    Nominatim policy forbids search-as-you-type autocomplete: the frontend calls this only on submit.
+    Raises UpstreamError on provider failure (no invented results).
+    """
+    normalized = " ".join(query.split())
+    key = ("nominatim-search", normalized.casefold(), limit, country_codes or "")
+    cached = cache.get(key)
+    if cached is not None:
+        return {**cached, "from_cache": True}
+
+    try:
+        await nominatim_limiter.wait_turn(settings.nominatim_min_interval_s, settings.nominatim_max_wait_s)
+    except RateLimitExceeded as exc:
+        raise UpstreamError(NOMINATIM_SOURCE, "Too many search requests; please retry shortly",
+                            status_code=503, code="upstream_rate_limited",
+                            details={"retry_after_s": round(exc.wait_s, 1)}) from exc
+
+    params: dict[str, Any] = {
+        "q": normalized,
+        "format": "geojson",
+        "addressdetails": 1,
+        "limit": limit,
+        "accept-language": "tr",
+    }
+    if country_codes:
+        params["countrycodes"] = country_codes
+    if settings.nominatim_email:
+        params["email"] = settings.nominatim_email
+    payload = await get_json(
+        client, NOMINATIM_SOURCE, f"{settings.nominatim_base_url.rstrip('/')}/search", params,
+        headers={"User-Agent": settings.nominatim_user_agent},
+    )
+    features = payload.get("features") if isinstance(payload.get("features"), list) else []
+    results = [r for r in (_parse_search_feature(f) for f in features if isinstance(f, dict)) if r]
+    block = {
+        "results": results,
+        "retrieved_at_utc": _utc_now_iso(),
+        "from_cache": False,
+        "licence": _text(payload.get("licence")) or NOMINATIM_LICENCE,
+    }
+    cache.set(key, block, SEARCH_CACHE_TTL_S)
+    return block

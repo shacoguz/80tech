@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   Bar,
   BarChart,
@@ -12,9 +13,14 @@ import {
   XAxis,
   YAxis
 } from "recharts";
-import { Building2, CloudSun, Info, Leaf, Loader2, Sun, Wind } from "lucide-react";
+import { Building2, CloudSun, Info, Leaf, Loader2, RotateCcw, Sun, Wind, X } from "lucide-react";
 import { coordKey, createLatestRequest, fetchEcoRisk, formatPercent, userFacingError } from "../services/citycoApi";
 
+// Detaylı Analiz penceresi (eski "Çevresel Analiz" bölümü; ana akıştan kaldırıldı, sağ paneldeki "Detaylı Analiz"
+// düğmesiyle açılır). Neden eski bölüm beklentiyi karşılamıyordu: tüm bölüm tek bir /api/location-profile
+// yanıtını bekliyordu (Overpass binaları + gölge + PVGIS, 30-70 sn'ye kadar); bu sürede yalnızca dönen bir simge
+// görünüyordu, tek bir yavaş blok bütün hava/hava kalitesi grafiklerini de bloke ediyordu ve bölüm sabit (sticky)
+// harita sahnesinin altında kaldığı için çoğu kullanıcı onu hiç görmüyordu. Hızlı değerler artık sağ panelde.
 // Çevresel Analiz: seçilen konumun GERÇEK verileri (location-profile yanıtı yeniden kullanılır, ek sorgu yok;
 // yalnızca EcoRisk sekmesi açıldığında LLM'siz /api/recommendations?llm=false çağrılır).
 // Ölçüm / model / tahmin / simülasyon / sezgisel puan etiketleri ayrı gösterilir. AI senaryo grafikleri burada YOK.
@@ -483,58 +489,91 @@ function CityTab({ profile, coord }) {
   );
 }
 
-export default function EnvironmentalAnalysis({ coord, profileState, locationName }) {
+export default function EnvironmentalAnalysis({ open, onClose, coord, profileState, locationName, onRetry }) {
   const [tab, setTab] = useState("meteo");
   const { profile, loading, error } = profileState;
   const tz = get(profile, "shadow", "daily", "timezone");
   const fmtTime = useMemo(() => makeTimeFormatter(tz), [tz]);
+  const closeRef = useRef(null);
 
-  return (
-    <section id="cevresel-analiz" aria-label="Çevresel Analiz" className="bg-gradient-to-b from-blue-50/60 to-white px-6 py-12 md:px-12">
-      <div className="mx-auto flex max-w-6xl flex-col gap-5">
-        <div className="flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <h2 className="flex items-center gap-2 text-2xl font-black text-blue-950">
-              <Leaf className="h-6 w-6 text-emerald-600" /> Çevresel Analiz
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKey = (e) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    closeRef.current?.focus();
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [open, onClose]);
+
+  if (!open || !coord) return null;
+
+  return createPortal(
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-2 backdrop-blur-sm sm:p-6" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <section id="cevresel-analiz" role="dialog" aria-modal="true" aria-label="Detaylı Çevresel Analiz"
+        className="flex max-h-full w-full max-w-6xl flex-col overflow-hidden rounded-3xl border border-blue-100 bg-gradient-to-b from-blue-50 to-white shadow-2xl">
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-blue-100 bg-white/80 px-5 py-4">
+          <div className="min-w-0">
+            <h2 className="flex items-center gap-2 text-xl font-black text-blue-950">
+              <Leaf className="h-5 w-5 text-emerald-600" /> Detaylı Çevresel Analiz
             </h2>
-            <p className="mt-1 text-sm text-slate-600">
-              {locationName || `${coord.latitude.toFixed(4)}, ${coord.longitude.toFixed(4)}`} · Seçilen konumun gerçek
-              verileri. AI senaryo grafikleri sohbet panelinde ayrıca gösterilir.
+            <p className="mt-0.5 truncate text-sm text-slate-600">
+              {locationName || `${coord.latitude.toFixed(4)}, ${coord.longitude.toFixed(4)}`} · Seçilen konumun gerçek verileri
             </p>
           </div>
-          <div role="tablist" aria-label="Analiz kategorileri" className="inline-flex flex-wrap gap-1 rounded-2xl border border-blue-100 bg-white p-1 shadow-2xs">
-            {TABS.map(({ id, label, icon: Icon }) => (
-              <button key={id} role="tab" aria-selected={tab === id} type="button" onClick={() => setTab(id)}
-                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
-                  tab === id ? "bg-gradient-to-r from-emerald-600 to-blue-600 text-white shadow-xs" : "text-blue-900 hover:bg-blue-50"}`}>
-                <Icon className="h-4 w-4" /> {label}
-              </button>
-            ))}
+          <div className="flex items-center gap-2">
+            <div role="tablist" aria-label="Analiz kategorileri" className="inline-flex flex-wrap gap-1 rounded-2xl border border-blue-100 bg-white p-1 shadow-2xs">
+              {TABS.map(({ id, label, icon: Icon }) => (
+                <button key={id} role="tab" aria-selected={tab === id} type="button" onClick={() => setTab(id)}
+                  className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+                    tab === id ? "bg-gradient-to-r from-emerald-600 to-blue-600 text-white shadow-xs" : "text-blue-900 hover:bg-blue-50"}`}>
+                  <Icon className="h-4 w-4" /> {label}
+                </button>
+              ))}
+            </div>
+            <button ref={closeRef} type="button" onClick={onClose} aria-label="Detaylı analizi kapat"
+              className="cursor-pointer rounded-xl border border-slate-200 bg-white p-2 text-slate-600 transition hover:bg-slate-100 hover:text-slate-900">
+              <X className="h-4 w-4" />
+            </button>
           </div>
         </div>
 
-        {loading ? (
-          <div className="flex items-center justify-center gap-2 rounded-2xl border border-blue-100 bg-white py-16 text-sm text-slate-500">
-            <Loader2 className="h-5 w-5 animate-spin text-blue-600" /> Konum verileri yükleniyor…
-          </div>
-        ) : error ? (
-          <div className="rounded-2xl border border-red-200 bg-red-50 px-4 py-6 text-sm text-red-700">
-            Konum verileri yüklenemedi: {error}
-          </div>
-        ) : profile ? (
-          <>
-            {profile.details?.is_partial && (
-              <p className="flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-                <Info className="h-4 w-4" /> Bazı veri blokları alınamadı; eksik seriler boş gösterilir, tahminle doldurulmaz.
-              </p>
-            )}
-            {tab === "meteo" && <MeteoTab profile={profile} fmtTime={fmtTime} />}
-            {tab === "air" && <AirTab profile={profile} fmtTime={fmtTime} />}
-            {tab === "sun" && <SunTab profile={profile} />}
-            {tab === "city" && <CityTab profile={profile} coord={coord} />}
-          </>
-        ) : null}
-      </div>
-    </section>
+        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5">
+          {loading ? (
+            <div className="flex flex-col items-center justify-center gap-2 rounded-2xl border border-blue-100 bg-white py-16 text-center text-sm text-slate-500">
+              <Loader2 className="h-6 w-6 animate-spin text-blue-600" />
+              Detaylı veriler hazırlanıyor (bina geometrisi, gölge simülasyonu, PVGIS uzun dönem verisi)…
+              <span className="text-xs text-slate-400">Bu işlem bazı konumlarda 30 saniyeyi aşabilir; anlık değerler sağ panelde zaten görünür.</span>
+            </div>
+          ) : error ? (
+            <div className="rounded-2xl border border-red-200 bg-red-50 px-4 py-6 text-sm text-red-700">
+              Detaylı konum verileri yüklenemedi: {error}
+              {onRetry && (
+                <button type="button" onClick={onRetry}
+                  className="ml-2 inline-flex cursor-pointer items-center gap-1 rounded-lg border border-red-200 bg-white px-2 py-1 text-xs font-semibold hover:bg-red-100">
+                  <RotateCcw className="h-3 w-3" /> Tekrar dene
+                </button>
+              )}
+            </div>
+          ) : profile ? (
+            <div className="flex flex-col gap-4">
+              {profile.details?.is_partial && (
+                <p className="flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                  <Info className="h-4 w-4" /> Bazı veri blokları alınamadı; eksik seriler boş gösterilir, tahminle doldurulmaz.
+                </p>
+              )}
+              {tab === "meteo" && <MeteoTab profile={profile} fmtTime={fmtTime} />}
+              {tab === "air" && <AirTab profile={profile} fmtTime={fmtTime} />}
+              {tab === "sun" && <SunTab profile={profile} />}
+              {tab === "city" && <CityTab profile={profile} coord={coord} />}
+            </div>
+          ) : null}
+        </div>
+      </section>
+    </div>,
+    document.body
   );
 }

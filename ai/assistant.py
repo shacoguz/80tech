@@ -184,6 +184,9 @@ def _parse_scenario_rule_based(user_message: str) -> dict[str, Any]:
                                                          "trafigi kapat", "yayalaştır", "yayalastir",
                                                          "close the street", "pedestrian")),
         "green_roof_pct_boost": 0.0,
+        "green_area_increase": bool(re.search(r"(?:yeşil|yesil)\s*(?:alan\w*|örtü\w*|ortu\w*)\D{0,25}"
+                                              r"(?:artır|artir|art[ae]r|genişlet|genislet|ekle|çoğalt|cogalt)|"
+                                              r"green\s*(?:area|space)\w*\D{0,20}(?:increas|expand|add)", lower)),
         "run_optimization": any(k in lower for k in ("öncelik", "oncelik", "optimiz", "bütçe", "butce", "budget",
                                                      "priorit", "hangi müdahale", "hangi mudahale")),
         "budget_units": None,
@@ -201,7 +204,7 @@ def _parse_scenario_rule_based(user_message: str) -> dict[str, Any]:
         plan["needs_count"] = "solar_buildings"
     plan["is_scenario_or_optimization"] = bool(
         plan["add_trees"] or plan["solar_buildings"] or plan["close_street_traffic"] or plan["green_roof_pct_boost"]
-        or plan["run_optimization"] or plan["variable_changes"])
+        or plan["green_area_increase"] or plan["run_optimization"] or plan["variable_changes"])
     return plan
 
 
@@ -214,12 +217,15 @@ def _extract_scenario_with_llm(user_message: str, history: list[dict[str, str]] 
         "geçerli bir JSON objesi döndür (markdown veya açıklama yazma).\n"
         "JSON şeması:\n"
         '{"is_scenario_or_optimization": false, "add_trees": 0, "solar_buildings": 0, '
-        '"close_street_traffic": false, "green_roof_pct_boost": 0.0, "run_optimization": false, '
+        '"close_street_traffic": false, "green_roof_pct_boost": 0.0, "green_area_increase": false, '
+        '"run_optimization": false, '
         '"budget_units": null, "variable_changes": [{"variable": "pm25|aqi|no2|temperature_c|wind_speed_ms", '
         '"delta": null, "delta_pct": null, "value": null}], "custom_actions": [{"label": "kısa eylem adı"}]}\n'
         "Kurallar:\n"
         "- Sayıları yalnızca kullanıcının mesajından al; kullanıcı sayı vermediyse 0/null bırak, sayı uydurma.\n"
         "- custom_actions için yalnızca etiket yaz; etki (AQI/PM2.5/CO2) tahmini YAZMA.\n"
+        "- green_roof_pct_boost: kullanıcı yeşil alan için yüzde puanı verdiyse o sayı; yeşil alanın artırılmasını "
+        "sayı vermeden istiyorsa green_area_increase: true ve green_roof_pct_boost: 0.\n"
         "- variable_changes yalnızca kullanıcı bir değişkenin değişmesini varsayıyorsa (ör. 'PM2.5 10 azalırsa').\n"
         "- Bütçe veya öncelik soruluyorsa run_optimization: true.\n"
         "- Mesaj genel soru/sohbetse is_scenario_or_optimization: false.\n"
@@ -267,6 +273,7 @@ def _clean_llm_plan(plan: dict[str, Any]) -> dict[str, Any]:
         "solar_buildings": as_int(plan.get("solar_buildings")),
         "close_street_traffic": bool(plan.get("close_street_traffic")),
         "green_roof_pct_boost": max(0.0, as_float(plan.get("green_roof_pct_boost")) or 0.0),
+        "green_area_increase": bool(plan.get("green_area_increase")),
         "run_optimization": bool(plan.get("run_optimization")),
         "budget_units": as_float(plan.get("budget_units")),
         "variable_changes": changes,
@@ -301,7 +308,8 @@ def run_decision_support(
         cfg = SCENARIO_PRESETS[preset]
         plan = {"is_scenario_or_optimization": True, "add_trees": cfg["add_trees"],
                 "solar_buildings": cfg["solar_buildings"], "close_street_traffic": cfg["close_street_traffic"],
-                "green_roof_pct_boost": 0.0, "run_optimization": cfg["run_optimization"], "budget_units": None,
+                "green_roof_pct_boost": 0.0, "green_area_increase": False,
+                "run_optimization": cfg["run_optimization"], "budget_units": None,
                 "variable_changes": [], "custom_actions": []}
         parser = "preset"
     else:
@@ -320,13 +328,15 @@ def run_decision_support(
             "Kaç ağaç dikileceğini belirtin (ör. '300 ağaç dikilirse')." if plan["needs_count"] == "add_trees"
             else "Kaç binaya GES kurulacağını belirtin (ör. '10 binaya güneş paneli').")
     has_what_if = any((plan["add_trees"], plan["solar_buildings"], plan["close_street_traffic"],
-                       plan["green_roof_pct_boost"], plan["custom_actions"], plan["variable_changes"]))
+                       plan["green_roof_pct_boost"], plan.get("green_area_increase"), plan["custom_actions"],
+                       plan["variable_changes"]))
     if has_what_if:
         sim = simulate_what_if(
             records=active, add_trees=plan["add_trees"], solar_buildings=plan["solar_buildings"],
             close_street_traffic=plan["close_street_traffic"], green_roof_pct_boost=plan["green_roof_pct_boost"],
             custom_actions=plan["custom_actions"], target_zone_id=target_zone_id, target_zone_name=target_zone_name,
-            variable_changes=plan["variable_changes"], cams_forecast=cams_forecast)
+            variable_changes=plan["variable_changes"], cams_forecast=cams_forecast,
+            green_area_increase=bool(plan.get("green_area_increase")))
         result.update(what_if=sim, chart_payload=sim.get("chart_payload"), missing_fields=sim.get("missing_fields"),
                       data_completeness_pct=sim.get("data_completeness_pct"))
     if plan["run_optimization"]:
@@ -357,6 +367,136 @@ def _decision_support_text(ds: dict[str, Any] | None, language: str = "tr") -> s
     if text and language == "en":
         text = "(Scenario details are in Turkish.) " + text
     return text or None
+
+
+def _fmt_num(v: Any) -> str:
+    if not isinstance(v, (int, float)) or isinstance(v, bool):
+        return "veri yok"
+    if abs(v) >= 1000:
+        return f"{v:,.0f}".replace(",", ".")
+    text = f"{v:.2f}".rstrip("0").rstrip(".") if abs(v) < 10 else f"{v:.1f}".rstrip("0").rstrip(".")
+    return text.replace(".", ",")
+
+
+def _scenario_report(ds: dict[str, Any] | None) -> dict[str, Any] | None:
+    sim = (ds or {}).get("what_if") if isinstance(ds, dict) else None
+    return sim.get("report") if isinstance(sim, dict) and isinstance(sim.get("report"), dict) else None
+
+
+def _scenario_report_text(report: dict[str, Any], language: str = "tr") -> str:
+    """Kural tabanlı, yapılandırılmış senaryo açıklaması (tüm sayılar motordan)."""
+    cur = [c for c in report.get("current_state", []) if c.get("value") is not None]
+    lines = ["**Mevcut durum**"]
+    lines += [f"- {c['label']}: {_fmt_num(c['value'])} {c['unit']} ({c['source']})".replace(" ()", "")
+              for c in cur[:5]] or ["- Mevcut durum verisi alınamadı."]
+    lines += ["", "**Önerilen müdahale**", "- " + (", ".join(report.get("applied_actions") or []) or "değişiklik yok")]
+    if report.get("computed") or any(c.get("after") is not None for c in report.get("comparisons", [])):
+        lines += ["", "**Hesaplanan etkiler (tahmin)**"]
+        lines += [f"- {c['label']}: {c['value_text']}" for c in report.get("computed", [])]
+        for c in report.get("comparisons", []):
+            if c.get("after") is not None:
+                pct = f" (%{_fmt_num(c['delta_pct'])})" if c.get("delta_pct") is not None else ""
+                lines.append(f"- {c['label']}: {_fmt_num(c['before'])} → {_fmt_num(c['after'])} {c['unit']}{pct}")
+            elif c.get("note"):
+                lines.append(f"- {c['label']}: {c['note']}")
+    qual = report.get("qualitative") or {}
+    if qual:
+        lines += ["", "**Kısa ve uzun vadede**"]
+        lines += [f"- Kısa vade: {q['short']}" for q in qual.values()][:2]
+        lines += [f"- Uzun vade: {q['long']}" for q in qual.values()][:2]
+    nc = report.get("not_computed") or []
+    if nc:
+        lines += ["", "**Sayısal etkisi hesaplanamayanlar**",
+                  "- " + ", ".join(c["label"] for c in nc) + ": doğrulanmış bir etki modeli olmadığı için sayı "
+                  "verilmedi; bu, sıfır etki anlamına gelmez."]
+    rel = report.get("reliability") or {}
+    lines += ["", "**Varsayımlar ve veri güvenilirliği**"]
+    lines += [f"- {a}" for a in report.get("assumptions", [])]
+    lines.append(f"- Mevcut durum verisinin tamlığı %{_fmt_num(rel.get('baseline_completeness_pct'))}; senaryo "
+                 f"etkilerinin hesaplanabilirliği %{_fmt_num(rel.get('effect_computability_pct'))}.")
+    lines += [f"- {n}" for n in report.get("notes", [])]
+    if report.get("recommendations"):
+        lines += ["", "**Öneriler**"] + [f"- {r}" for r in report["recommendations"]]
+    lines += ["", "_Bu bir simülasyondur; gerçek veriler değiştirilmedi._"]
+    text = "\n".join(lines)
+    return ("(Scenario details are in Turkish.)\n\n" + text) if language == "en" else text
+
+
+def _build_scenario_prompt(user_message: str, report: dict[str, Any], history: list[dict[str, str]] | None,
+                           location_name: str | None, language: str = "tr") -> str:
+    payload = {"location": location_name, "scenario_report": report, "conversation_history": (history or [])[-4:],
+               "latest_user_message": user_message}
+    return (
+        "Sen CityCo AI'sın: kentsel müdahale senaryolarını açıklayan bir çevre danışmanı. Aşağıdaki "
+        "`scenario_report`, CityCo hesaplama motorunun gerçek konum verisiyle ürettiği sonuçtur. Görevin bu sonucu "
+        "kullanıcıya anlaşılır biçimde yorumlamak.\n"
+        "SAYI KURALLARI (çok önemli):\n"
+        "- Yalnızca `scenario_report` içindeki sayıları kullan; yeni sayı, yüzde, oran veya toplam HESAPLAMA ve "
+        "UYDURMA. Farklı tür CO2 değerlerini (ağaç karbon tutumu ile GES'in önlediği şebeke emisyonu) toplama.\n"
+        "- `not_computed` içindeki parametreler için sayı verme; nedenini kısaca söyle ve 'sıfır etki anlamına "
+        "gelmez' de. Nitel etkileri yalnızca `qualitative` alanına dayanarak anlat.\n"
+        "- Ağaç CO2 değerlerini 'ek karbon tutumu tahmini' olarak adlandır; 'net emisyon azaltımı' deme.\n"
+        "- Hava kalitesi (CAMS) ve hava durumu (Open-Meteo) değerleri MODEL verisidir: 'ölçüldü/ölçülmüştür' deme, "
+        "'model değeri' veya 'görünüyor' de. Giriş cümlesi yazma; doğrudan **Mevcut durum** ile başla.\n"
+        "BİÇİM (Markdown, toplam ~170-280 kelime, her bölüm 1-3 kısa madde):\n"
+        "**Mevcut durum** · **Önerilen müdahale** · **Hesaplanan etkiler (tahmin)** · **Kısa ve uzun vadede** · "
+        "**Sayısal etkisi hesaplanamayanlar** · **Varsayımlar ve veri güvenilirliği** (mevcut veri tamlığı ile "
+        "etki hesaplanabilirliğini ayrı belirt) · **Öneriler** (`recommendations` temelinde 2-3 uygulanabilir madde).\n"
+        "Grafikler ekranda ayrıca gösterilir; tüm sayıları tekrar sıralama, en önemli 3-5 sonucu yaz. Bunun bir "
+        "simülasyon olduğunu bir kez belirt. HTML yazma. Kullanıcıya 'siz' diye hitap et.\n"
+        + _language_rule(language) +
+        f"Veri:\n{json.dumps(payload, ensure_ascii=False, default=str)}"
+    )
+
+
+_NUM_RE = re.compile(r"(?<![\w.,])(\d{1,3}(?:\.\d{3})+|\d+(?:[.,]\d+)?)(?![\w])")
+
+
+def _allowed_numbers(obj: Any, out: set[float] | None = None) -> set[float]:
+    out = set() if out is None else out
+    if isinstance(obj, bool):
+        return out
+    if isinstance(obj, (int, float)):
+        out.add(abs(float(obj)))
+    elif isinstance(obj, dict):
+        for v in obj.values():
+            _allowed_numbers(v, out)
+    elif isinstance(obj, (list, tuple)):
+        for v in obj:
+            _allowed_numbers(v, out)
+    elif isinstance(obj, str):
+        for m in _NUM_RE.finditer(obj):
+            out.add(_parse_tr_number(m.group(1)))
+    return out
+
+
+def _parse_tr_number(text: str) -> float:
+    if re.fullmatch(r"\d{1,3}(?:\.\d{3})+", text):
+        return float(text.replace(".", ""))
+    return float(text.replace(",", "."))
+
+
+def _rounding_tolerance(text: str, value: float) -> float:
+    """Yazılan sayının hassasiyetine göre yuvarlama payı: '6,8' → ±0,05; '82' → ±0,5; '6.700' → ±50."""
+    if re.fullmatch(r"\d+[.,]\d+", text) and not re.fullmatch(r"\d{1,3}(?:\.\d{3})+", text):
+        return 0.5 * 10 ** -len(re.split(r"[.,]", text)[1]) + 1e-9
+    digits = str(int(value))
+    zeros = len(digits) - len(digits.rstrip("0")) if value >= 100 else 0
+    return 0.5 * 10 ** zeros + 1e-9
+
+
+def ungrounded_numbers(reply: str, report: dict[str, Any]) -> list[str]:
+    """LLM cevabında motor raporunda karşılığı olmayan sayıları bulur (yuvarlama toleranslı)."""
+    allowed = _allowed_numbers(report)
+    allowed |= {a / 1000.0 for a in allowed} | {a * 1000.0 for a in allowed}  # kWh<->MWh, m²<->bin m²
+    bad = []
+    for m in _NUM_RE.finditer(reply or ""):
+        value = _parse_tr_number(m.group(1))
+        if value <= 31 and float(value).is_integer():
+            continue  # yıl sayısı, madde numarası, '3 yıl' gibi küçük tam sayılar
+        if not any(abs(value - a) <= _rounding_tolerance(m.group(1), value) for a in allowed):
+            bad.append(m.group(1))
+    return bad
 
 
 def _rules_text(mode: str) -> str:
@@ -406,7 +546,7 @@ def _build_chat_prompt(
         "analysis": analysis_summary or {},
         "forecast": forecast_summary or {},
         "recommendations": recommendations_summary or {},
-        "decision_support": decision_support or {},
+        "decision_support": {k: v for k, v in (decision_support or {}).items() if k != "chart_payload"},
         "mode": mode,
         "conversation_history": (history or [])[-8:],
         "latest_user_message": user_message,
@@ -891,6 +1031,31 @@ def ask_assistant(
             "history_turns": len(history or []),
         },
     }
+
+    report = _scenario_report(decision_support)
+    if report is not None and not decision_support.get("clarification_needed"):
+        # Senaryo: motor sonucu yapılandırılmış biçimde yorumlanır; LLM sayı üretirse kural tabanlı metne düşülür.
+        if not force_mock:
+            prompt = _build_scenario_prompt(effective_message, report, history, _location_name(analysis_summary), lang)
+            providers = ["openai", "gemini"] if prefer_provider == "openai" else ["gemini", "openai"]
+            for provider in providers:
+                reply_text = _call_gemini(prompt) if provider == "gemini" else _call_openai(prompt)
+                if not reply_text:
+                    continue
+                bad = ungrounded_numbers(reply_text, report)
+                if bad:
+                    logger.warning("LLM senaryo cevabında motor raporunda olmayan sayılar (%s); kural tabanlı "
+                                   "açıklama kullanılıyor.", ", ".join(bad[:5]))
+                    common["llm_rejected"] = {"provider": provider, "reason": "ungrounded_numbers",
+                                              "values": bad[:10]}
+                    break
+                return {**common, "generation_method": "llm", "provider": provider, "reply": reply_text,
+                        "message_kind": "scenario",
+                        "short_caption": (chart_payload or {}).get("short_caption") or reply_text.splitlines()[0][:200]}
+        reply = _rule_based_language_note(lang) + _scenario_report_text(report, lang)
+        return {**common, "generation_method": "rule_based", "provider": "rule_based", "reply": reply,
+                "message_kind": "scenario",
+                "short_caption": (chart_payload or {}).get("short_caption") or reply.splitlines()[0][:200]}
 
     if not force_mock:
         prompt = _build_chat_prompt(

@@ -317,3 +317,59 @@ def test_environment_and_air_quality_never_call_nominatim():
     assert client.get("/api/environment", params=KARABUK).status_code == 200
     assert client.get("/api/air-quality", params=KARABUK).status_code == 200
     assert upstream.requests_to(NOMINATIM_HOST) == []
+
+
+NOMINATIM_SEARCH_KARABUK = {
+    "type": "FeatureCollection",
+    "licence": "Data © OpenStreetMap contributors, ODbL 1.0. http://osm.org/copyright",
+    "features": [
+        {
+            "type": "Feature",
+            "properties": {"name": "Karabük", "display_name": "Karabük, Karabük Merkez, Karabük, Türkiye",
+                           "category": "boundary", "type": "administrative", "addresstype": "town",
+                           "address": {"town": "Karabük Merkez", "province": "Karabük", "country": "Türkiye",
+                                       "country_code": "tr"}},
+            "bbox": [32.55, 41.15, 32.70, 41.25],
+            "geometry": {"type": "Point", "coordinates": [32.6277, 41.2049]},
+        },
+        {"type": "Feature", "properties": {"name": "broken"}, "geometry": {"type": "Polygon", "coordinates": []}},
+    ],
+}
+
+
+def test_geocode_search_parses_results_and_caches():
+    upstream = Upstream(nominatim=(200, NOMINATIM_SEARCH_KARABUK))
+    install(upstream)
+    client = TestClient(app)
+    response = client.get("/api/geocode", params={"q": "  Karabük  ", "country_codes": "TR"})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["meta"]["is_mock"] is False and body["meta"]["source"] == "OpenStreetMap Nominatim"
+    assert body["query"] == "Karabük"
+    assert len(body["results"]) == 1  # non-point features are dropped, never invented
+    first = body["results"][0]
+    assert (first["latitude"], first["longitude"]) == (41.2049, 32.6277)
+    assert first["address"]["province"] == "Karabük" and first["address"]["country_code"] == "TR"
+    assert first["bounding_box"] == [32.55, 41.15, 32.70, 41.25]
+    request = upstream.requests_to(NOMINATIM_HOST)[0]
+    assert request.url.path == "/search"
+    assert request.url.params["format"] == "geojson"
+    assert request.url.params["countrycodes"] == "tr"
+    assert request.headers["User-Agent"].startswith("EcoTwinAI-Backend/")
+    # Same query again -> served from cache, no second upstream call
+    again = client.get("/api/geocode", params={"q": "karabük", "country_codes": "tr"}).json()
+    assert again["details"]["from_cache"] is True
+    assert len(upstream.requests_to(NOMINATIM_HOST)) == 1
+
+
+@pytest.mark.parametrize("params", [{"q": "a"}, {"q": "x" * 201}, {"q": "Ankara", "country_codes": "tur"}])
+def test_geocode_invalid_parameters(params):
+    install(Upstream())
+    assert TestClient(app).get("/api/geocode", params=params).status_code == 422
+
+
+def test_geocode_provider_failure_is_an_error_not_fake_results():
+    install(Upstream(nominatim=(500, {"error": "boom"})))
+    response = TestClient(app).get("/api/geocode", params={"q": "Ankara"})
+    assert response.status_code == 502
+    assert response.json()["error"]["code"]

@@ -106,7 +106,13 @@ def test_environment_success_maps_contract_fields():
     assert details["data_type"] == "model"
     assert details["observation_time_utc"] == "2026-12-12T14:15:00Z"  # 17:15 local (UTC+3)
     assert details["averaging_interval_s"] == 900
-    assert details["weather"] == {"wind_gusts_ms": 2.0, "precipitation_mm": 0.03, "cloud_cover_pct": 100}
+    assert details["weather"] == {
+        "wind_gusts_ms": 2.0, "precipitation_mm": 0.03, "cloud_cover_pct": 100,
+        # Additive fields missing from this provider sample stay null (never invented)
+        "apparent_temperature_c": None, "weather_code": None, "is_day": None, "solar_radiation_instant_wm2": None,
+    }
+    assert details["field_status"]["details.weather.apparent_temperature_c"] == "unavailable"
+    assert details["today"] is None
     assert details["field_status"]["environment.aqi"] == "ok"
     assert details["field_status"]["solar.annual_generation_mwh"] == "requires_input"
     assert details["field_status"]["solar.suitable_rooftop_m2"] == "not_implemented"
@@ -237,3 +243,37 @@ def test_openapi_docs_available():
         schema = client.get("/openapi.json").json()
     assert "/api/environment" in schema["paths"]
     assert "/api/health" in schema["paths"]
+
+
+def test_environment_additive_panel_fields():
+    """Feels-like, WMO weather code, is_day, instant GHI and today's sun summary (backward-compatible)."""
+    seen = {}
+    sample = {
+        **SAMPLE_OPEN_METEO,
+        "current": {**SAMPLE_OPEN_METEO["current"], "apparent_temperature": 3.1, "weather_code": 61,
+                    "is_day": 0, "shortwave_radiation_instant": 0.0},
+        "daily": {"time": ["2026-12-12"], "sunshine_duration": [7200.0], "daylight_duration": [33480.0],
+                  "sunrise": ["2026-12-12T07:58"], "sunset": ["2026-12-12T17:16"]},
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == AQ_HOST:
+            return httpx.Response(200, json=SAMPLE_OPEN_METEO_AQ)
+        seen["params"] = dict(request.url.params)
+        return httpx.Response(200, json=sample)
+
+    body = make_client(handler).get("/api/environment", params={"latitude": 41.2, "longitude": 32.6}).json()
+    assert "apparent_temperature" in seen["params"]["current"]
+    assert seen["params"]["daily"] == "sunshine_duration,daylight_duration,sunrise,sunset"
+    weather = body["details"]["weather"]
+    assert weather["apparent_temperature_c"] == 3.1
+    assert weather["weather_code"] == 61
+    assert weather["is_day"] is False
+    assert weather["solar_radiation_instant_wm2"] == 0.0
+    assert body["details"]["utc_offset_seconds"] == 10800
+    assert body["details"]["today"] == {
+        "date_local": "2026-12-12", "sunshine_duration_h": 2.0, "daylight_duration_h": 9.3,
+        "sunrise_local": "2026-12-12T07:58", "sunset_local": "2026-12-12T17:16",
+    }
+    # Contract fields are unchanged
+    assert body["environment"]["temperature_c"] == 5.6

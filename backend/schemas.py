@@ -59,6 +59,20 @@ class WeatherExtras(BaseModel):
     wind_gusts_ms: float | None = Field(None, description="m/s, max of the preceding interval")
     precipitation_mm: float | None = Field(None, description="mm, sum of the preceding interval")
     cloud_cover_pct: float | None = Field(None, description="%, total cloud cover")
+    apparent_temperature_c: float | None = Field(None, description="°C, 'feels like' (model)")
+    weather_code: int | None = Field(None, description="WMO weather interpretation code (model)")
+    is_day: bool | None = Field(None, description="True if the sun is above the horizon at the model time step")
+    solar_radiation_instant_wm2: float | None = Field(
+        None, description="W/m², shortwave (GHI) at the model time step (not an interval mean)"
+    )
+
+
+class TodaySun(BaseModel):
+    date_local: str | None = None
+    sunshine_duration_h: float | None = Field(None, description="h, cloud-dependent sunshine (model forecast)")
+    daylight_duration_h: float | None = Field(None, description="h, astronomical day length")
+    sunrise_local: str | None = Field(None, description="Local time (see details.timezone), ISO 8601")
+    sunset_local: str | None = Field(None, description="Local time (see details.timezone), ISO 8601")
 
 
 class ModelGrid(BaseModel):
@@ -126,8 +140,10 @@ class EnvironmentDetails(BaseModel):
         None, description="Backward-looking window for radiation, precipitation and gusts"
     )
     timezone: str | None = None
+    utc_offset_seconds: int | None = Field(None, description="Offset of details.timezone from UTC")
     model_grid: ModelGrid
     weather: WeatherExtras
+    today: TodaySun | None = None
     field_status: dict[str, FieldStatus]
     field_sources: dict[str, str] = Field(default_factory=dict)
     units: dict[str, str]

@@ -199,6 +199,7 @@ def to_ai_record(profile: dict[str, Any]) -> dict[str, Any]:
         "building_count": _num(_get(density, "building_count")),
         "building_density": _num(_get(density, "buildings_per_ha")),
         "built_up_ratio_pct": _num(_get(density, "built_up_ratio_percent")),
+        "analysis_radius_m": _num(_get(profile, "details", "request", "radius_m")) if density or green else None,
         "average_building_height_m": _num(_get(density, "average_height_m")),
         "urban_classification": _get(density, "classification"),
         # green spaces (OSM recorded)

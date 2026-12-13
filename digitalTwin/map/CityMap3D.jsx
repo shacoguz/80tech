@@ -36,6 +36,7 @@ import {
   registerInterventionLayers,
   updateInterventionLayerState,
 } from '../interventions/InterventionLayer';
+import { applyScenarioOverlay } from './ScenarioOverlayLayer';
 
 // OpenFreeMap binaları yalnızca görsel bağlamdır; backend analiz alanında bunlar gizlenir (çift çizim olmaz).
 const OSM_BUILDING_CONTEXT_LAYERS = [
@@ -388,6 +389,14 @@ export function CityMap3D({
   onSelectLocation,
   onSelectBuilding,
   onSelectIntervention,
+  // CityCo ana arayüzü: Baseline/Simulated düğmesi ve haritadaki koordinat kutusu gizlenebilir (twin-preview
+  // varsayılanları korur). selectedPoint: dışarıdan (ör. konum araması) seçilen nokta; tıklama ile aynı işlenir.
+  showSimulationToggle = true,
+  showCoordinatePopup = true,
+  selectedPoint = null,
+  // CityCo: AI senaryosunun temsili görselleştirmesi (twin_visual_hints) ve görünmezken animasyonu durdurma.
+  scenarioOverlay = null,
+  animationsPaused = false,
 }) {
   const mapContainerRef = useRef(null);
   const mapRef = useRef(null);
@@ -402,6 +411,9 @@ export function CityMap3D({
   const pendingFlyRef = useRef(null);
   const lastProfilePointRef = useRef(null);
   const mapLoadedRef = useRef(false);
+  const scenarioOverlayRef = useRef(scenarioOverlay);
+  const animationControlRef = useRef(null);
+  const animationsPausedRef = useRef(animationsPaused);
 
   const [selectedBuildingId, setSelectedBuildingId] = useState(null);
   const [selectedCoordPopup, setSelectedCoordPopup] = useState(null);
@@ -583,6 +595,25 @@ export function CityMap3D({
     if (mapLoadedRef.current) flyCamera(flyToTarget);
     else pendingFlyRef.current = flyToTarget;
   }, [flyToTarget]);
+
+  // Dışarıdan seçilen nokta (arama sonucu): işaretçi konur, eski konumun katmanları temizlenir; veri uydurulmaz.
+  useEffect(() => {
+    if (!selectedPoint) return;
+    const { latitude, longitude } = selectedPoint;
+    const prev = selectedCoordRef.current;
+    if (prev && Math.abs(prev.latitude - latitude) < 1e-7 && Math.abs(prev.longitude - longitude) < 1e-7) return;
+    selectedCoordRef.current = { latitude, longitude };
+    setSelectedCoordPopup({ latitude, longitude });
+    setSelectedBuildingId(null);
+    const data = externalNormalizedRef.current;
+    const samePoint = data?.point
+      && Math.abs(data.point.latitude - latitude) < 1e-5 && Math.abs(data.point.longitude - longitude) < 1e-5;
+    if (!samePoint && data) {
+      externalNormalizedRef.current = null;
+      applyProfileLayers(null);
+    }
+    if (mapLoadedRef.current) applyVisualsAroundCoordinate(longitude, latitude, simulationModeRef.current);
+  }, [selectedPoint?.latitude, selectedPoint?.longitude]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!dataEndpointUrl) return;
@@ -890,6 +921,14 @@ export function CityMap3D({
         });
       }
 
+      if (selectedCoordRef.current && !externalNormalizedRef.current) {
+        applyVisualsAroundCoordinate(
+          selectedCoordRef.current.longitude,
+          selectedCoordRef.current.latitude,
+          simulationModeRef.current
+        );
+      }
+
       // Windy rüzgâr + 3D "ışık süzmesi" parıltı animasyon döngüsü
       const animateEnvironmentEffects = (now) => {
         const dt = now - lastTime;
@@ -927,7 +966,22 @@ export function CityMap3D({
 
         animationFrameId = requestAnimationFrame(animateEnvironmentEffects);
       };
-      animationFrameId = requestAnimationFrame(animateEnvironmentEffects);
+      // Harita görünmezken (ör. açılış ekranı üstteyken) rüzgâr/güneş animasyonu durur: her karede setData
+      // çağrısı haritayı yeniden çizdirdiği için kaydırma sırasında ana iş parçacığını meşgul eder.
+      animationControlRef.current = {
+        start: () => {
+          if (animationFrameId) return;
+          lastTime = performance.now();
+          animationFrameId = requestAnimationFrame(animateEnvironmentEffects);
+        },
+        stop: () => {
+          if (animationFrameId) cancelAnimationFrame(animationFrameId);
+          animationFrameId = null;
+        },
+      };
+      if (!animationsPausedRef.current) animationControlRef.current.start();
+
+      if (scenarioOverlayRef.current) applyScenarioOverlay(map, scenarioOverlayRef.current);
 
       map.getCanvas().style.cursor = 'crosshair';
 
@@ -970,6 +1024,7 @@ export function CityMap3D({
           coordinates: [longitude, latitude],
           target_label: selectedTargetLabel,
           pending_backend_data: true,
+          map_zoom: map.getZoom(),
           timestamp: new Date().toISOString(),
         };
 
@@ -999,6 +1054,21 @@ export function CityMap3D({
     if (!map) return;
     updateInterventionLayerState(map, simulationMode, interventionFilter);
   }, [simulationMode, interventionFilter]);
+
+  useEffect(() => {
+    animationsPausedRef.current = animationsPaused;
+    const control = animationControlRef.current;
+    if (!control) return;
+    if (animationsPaused) control.stop();
+    else control.start();
+  }, [animationsPaused]);
+
+  useEffect(() => {
+    scenarioOverlayRef.current = scenarioOverlay;
+    const map = mapRef.current;
+    if (!map || !mapLoadedRef.current) return;
+    applyScenarioOverlay(map, scenarioOverlay);
+  }, [scenarioOverlay]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -1053,6 +1123,7 @@ export function CityMap3D({
         type="button"
         onClick={handleFlyToGlobe}
         title="Dünya Görünümü (3D Küre)"
+        className="cityco-globe-button"
         aria-label="Dünya Görünümü"
         style={{
           position: 'absolute',
@@ -1101,7 +1172,7 @@ export function CityMap3D({
           gap: '8px',
           maxWidth: 'calc(100% - 60px)',
         }}
-        className="absolute top-3 left-3 z-10 flex flex-col gap-2 max-w-[calc(100%-60px)]"
+        className="cityco-map-controls absolute top-3 left-3 z-10 flex flex-col gap-2 max-w-[calc(100%-60px)]"
       >
         <div
           style={{
@@ -1205,6 +1276,7 @@ export function CityMap3D({
             {isNightMode ? 'Gece Görünümü' : 'Gündüz Görünümü'}
           </button>
 
+          {showSimulationToggle && (
           <button
             type="button"
             onClick={handleToggleSimulation}
@@ -1222,6 +1294,7 @@ export function CityMap3D({
           >
             {simulationMode ? 'Mod: Simulated (Sonrası)' : 'Mod: Baseline (Mevcut)'}
           </button>
+          )}
         </div>
 
         {simulationMode && interventionsGeoJson.features.length > 0 && (
@@ -1267,7 +1340,7 @@ export function CityMap3D({
       </div>
 
       {/* Sağ Alt: Koordinat Seçildiğinde Açılan Ufak Pop-up */}
-      {selectedCoordPopup && (
+      {showCoordinatePopup && selectedCoordPopup && (
         <div
           style={{
             position: 'absolute',

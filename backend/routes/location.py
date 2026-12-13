@@ -7,9 +7,10 @@ Called only on demand (e.g. when the user selects a point); /api/environment and
 from __future__ import annotations
 
 import asyncio
+from typing import Annotated, Any
 
 import httpx
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 
 from config import Settings, get_settings
 from routes.environment import Latitude, Longitude
@@ -102,3 +103,35 @@ async def get_location(
             notes=notes,
         ),
     )
+
+
+@router.get(
+    "/geocode",
+    responses={422: {"model": ErrorResponse}, 502: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
+    summary="Search a place (province, district, neighbourhood, address) and get its coordinates",
+)
+async def geocode(
+    q: Annotated[str, Query(min_length=2, max_length=200, description="Free-text place query")],
+    limit: Annotated[int, Query(ge=1, le=10)] = 6,
+    country_codes: Annotated[
+        str | None, Query(pattern=r"^[a-zA-Z]{2}(,[a-zA-Z]{2})*$", description="Optional ISO 3166-1 filter, e.g. tr")
+    ] = None,
+    client: httpx.AsyncClient = Depends(get_http_client),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    block = await loc.search_places(client, settings, q, limit, country_codes.lower() if country_codes else None)
+    return {
+        "meta": Meta(source=loc.NOMINATIM_SOURCE, is_mock=False, is_simulated=False).model_dump(),
+        "query": " ".join(q.split()),
+        "results": block["results"],
+        "details": {
+            "count": len(block["results"]),
+            "from_cache": block["from_cache"],
+            "retrieved_at_utc": block["retrieved_at_utc"],
+            "licence": block["licence"],
+            "notes": [
+                "Coordinates are the OSM object's representative point (not a surveyed address).",
+                "Call on explicit user submit only: Nominatim policy forbids search-as-you-type autocomplete.",
+            ],
+        },
+    }
