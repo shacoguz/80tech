@@ -84,6 +84,66 @@ def _language_rule(language: str) -> str:
             else "Cevabı Türkçe ver.\n")
 
 
+# ------------------------------------------------------------------- conversation style
+# Selam / hal hatır / teşekkür gibi kısa sohbet mesajları: çevresel analiz üretilmez, senaryo ayrıştırılmaz.
+_SMALL_TALK_PATTERNS: dict[str, str] = {
+    "thanks": r"te[şs]ekk[üu]r|sa[ğg] ?ol|eyvallah|eline sa[ğg]l|thanks|thank you|\bthx\b",
+    "how_are_you": r"nas[ıi]ls[ıi]n|nas[ıi]ls[ıi]n[ıi]z|naber|ne haber|how are you",
+    "greeting": r"^(merhaba|merhabalar|selam|selamlar|selamün aleyküm|g[üu]nayd[ıi]n|iyi ak[şs]amlar|iyi g[üu]nler|"
+                r"hey|hi|hello|good (morning|evening))\b",
+    "bye": r"g[öo]r[üu][şs][üu]r[üu]z|ho[şs][çc]a ?kal|bay bay|bye|g[öo]r[üu][şs]mek [üu]zere",
+    "ack": r"^(tamam|tamamd[ıi]r|anlad[ıi]m|peki|ok|okey|s[üu]per|harika|g[üu]zel|anla[şs]t[ıi]k)\W*$",
+}
+_TOPIC_WORDS = ("hava", "güneş", "gunes", "gölge", "golge", "ağaç", "agac", "rüzgâr", "rüzgar", "ruzgar", "sıcak",
+                "sicak", "yağ", "yag", "nem", "analiz", "veri", "aqi", "pm", "risk", "yeşil", "yesil", "bina", "senaryo",
+                "?")
+
+
+def small_talk_kind(message: str | None) -> str | None:
+    """'greeting' | 'how_are_you' | 'thanks' | 'bye' | 'ack' ya da None (gerçek bir soru)."""
+    text = (message or "").strip().lower()
+    if not text or len(re.findall(r"\w+", text)) > 6:
+        return None
+    for kind in ("thanks", "how_are_you", "greeting", "bye", "ack"):
+        if re.search(_SMALL_TALK_PATTERNS[kind], text):
+            body = re.sub(_SMALL_TALK_PATTERNS[kind], " ", text)
+            if kind != "how_are_you" and any(w in body for w in _TOPIC_WORDS):
+                return None  # "merhaba, hava nasıl?" gerçek bir sorudur
+            if any(k in f" {body} " for keys in _MODE_KEYWORDS.values() for k in keys):
+                return None
+            return kind
+    return None
+
+
+_DETAIL_WORDS = ("detaylı", "detayli", "ayrıntılı", "ayrintili", "kapsamlı", "kapsamli", "tam analiz", "rapor",
+                 "analiz et", "her şey", "her sey", "tüm veri", "tum veri", "bütün veri", "butun veri",
+                 "in detail", "detailed", "full analysis")
+
+
+def response_style(message: str | None) -> str:
+    """Cevap uzunluğu ipucu: 'detailed' yalnızca kullanıcı açıkça ayrıntı isterse; aksi halde 'normal'."""
+    lower = (message or "").lower()
+    return "detailed" if any(w in lower for w in _DETAIL_WORDS) else "normal"
+
+
+# Senaryo ipucu yoksa LLM ile senaryo ayrıştırması yapılmaz (gereksiz Gemini çağrısı olmasın).
+_SCENARIO_CUES = re.compile(
+    r"senaryo|ne olur|ne değişir|ne degisir|olsa\b|olsayd|olursa|müdahale|mudahale|bütçe|butce|öncelik|oncelik|"
+    r"what if|if we|\w+(?:r|ır|ir|ur|ür|ar|er)s(?:a|e)k?\b|\w+s(?:a|e)k\b")
+_NOT_CONDITIONAL = {"yüksek", "yuksek", "alçak", "ancak", "sonsuz", "ise", "eğer", "ama", "masa", "kasa", "pasa"}
+
+
+def _might_be_scenario(message: str) -> bool:
+    lower = (message or "").lower()
+    plan = _parse_scenario_rule_based(lower)
+    if plan.get("is_scenario_or_optimization") or plan.get("needs_count"):
+        return True
+    for m in _SCENARIO_CUES.finditer(lower):
+        if m.group(0) not in _NOT_CONDITIONAL:
+            return True
+    return False
+
+
 # ----------------------------------------------------------------------- scenario parsing
 
 _VAR_PATTERNS: dict[str, str] = {
@@ -245,7 +305,8 @@ def run_decision_support(
                 "variable_changes": [], "custom_actions": []}
         parser = "preset"
     else:
-        llm_plan = None if force_mock else _extract_scenario_with_llm(user_message, history)
+        llm_plan = (None if force_mock or not _might_be_scenario(user_message)
+                    else _extract_scenario_with_llm(user_message, history))
         plan = _clean_llm_plan(llm_plan) if isinstance(llm_plan, dict) else _parse_scenario_rule_based(user_message)
         parser = "llm" if isinstance(llm_plan, dict) else "rule_based"
     if not plan.get("is_scenario_or_optimization") and not plan.get("needs_count"):
@@ -338,6 +399,7 @@ def _build_chat_prompt(
     mode: str = "konut",
     decision_support: dict[str, Any] | None = None,
     language: str = "tr",
+    style: str = "normal",
 ) -> str:
     payload = {
         "location_data": _location_data(analysis_summary),
@@ -349,34 +411,54 @@ def _build_chat_prompt(
         "conversation_history": (history or [])[-8:],
         "latest_user_message": user_message,
     }
+    length_rule = (
+        "Kullanıcı ayrıntılı analiz istedi: kapsamlı cevap verebilirsin; yine de yalnızca ilgili verileri kullan, "
+        "gerekirse kısa başlıklar ve maddeler kullan.\n" if style == "detailed" else
+        "UZUNLUK: Basit veya tek konulu sorularda 1-3 cümle. Normal sorularda yaklaşık 50-120 kelime. "
+        "Başlık ve uzun madde listeleri kullanma; gerekirse en fazla 3 kısa madde.\n")
     return (
-        "Sen CityCo AI kentsel ikiz ve ekolojik tasarım danışmanısın. Kısa, net ve doğrudan uygulanabilir cevap ver.\n"
-        "KESİN KURALLAR:\n"
+        "Sen CityCo AI'sın: seçilen konumun gerçek çevresel verilerini bilen, sohbet eden bir çevre danışmanı. "
+        "Kullanıcıyla karşılıklı, doğal ve samimi bir Türkçe ile konuş; rapor yazar gibi değil, bilgili bir "
+        "arkadaş gibi cevap ver. Kullanıcıya 'siz' diye hitap et; samimi ama saygılı ol. 'Harika bir karar!' gibi "
+        "abartılı övgü ve yapay ifadeler kullanma. HTML veya kod etiketi yazma.\n"
         + _rules_text(mode) +
-        "1. **Veriyi Kullanıcıya Sorma, Kendin Kullan:** Bağlamda bu konumun güneş konumu, güneş ışınımı, rüzgâr, nem, hava kalitesi (CAMS model), bina, gölge (simülasyon) ve yeşil alan (OSM) verileri var; toprak verisi YOK. Kullanıcıya asla 'güneş ne taraftan geliyor?', 'balkonun ne tarafa bakıyor?', 'çatı tipin ne?', 'kaç m²?' veya 'bütçen ne?' gibi sorular SORMA. Bağlamdaki verilere bakıp güneşin/rüzgârın yönünü kendin söyleyerek doğrudan öneri ver.\n"
-        "2. **Önce Soruyu Cevapla:** İlk 1-2 cümlede kullanıcının sorusuna doğrudan cevap ver (ör. 'ev almak mantıklı mı?' "
-        "sorusuna çevresel veriler açısından net bir değerlendirme). Sonra konum verilerinden avantajlar, dezavantajlar "
-        "ve sınırlamalar (fiyat, ulaşım, deprem/yapı güvenliği gibi değerlendirilmeyen konular dahil) yaz. Yalnızca "
-        "kullanıcı yapı/inşaat sorarsa cephe ve kat önerisi ver; bunlar ön değerlendirmedir, mühendislik veya imar "
-        "kararı değildir.\n"
-        "3. **Ev İçi vs Dış Mekan Bitki Ayrımı:**\n"
-        "   - Kullanıcı **ev içinde veya balkonda** bitki/iyileştirme istiyorsa: Ev tipi / saksıya uygun bitkiler öner (ör. hava temizleyici paşa kılıcı, barış çiçeği, kurdele çiçeği; güneş alan balkon için lavanta, biberiye).\n"
-        "   - Kullanıcı **dışarıya, bahçeye veya arsaya** ekim/yapı istiyorsa: Dış mekâna uygun ağaç ve bitkiler öner (ör. ıhlamur, akçaağaç, gürgen, lavanta, biberiye, yağmur bahçesi) yeni ev yapılacaksa cephe/kat önerisini yalnızca ön değerlendirme olarak belirt.\n"
-        "4. **Kısa Tut:** En fazla 5-6 kısa madde. Kullanıcının amacını her mesajda tekrar sorma; sohbet geçmişini kullan; "
-        "önceki cevaplarında söylediklerini tekrarlama, yalnızca yeni soruya odaklan.\n"
-        "5. **Senaryo Varsa:** `decision_support` içinde `what_if` veya `optimization` varsa 2-4 kısa cümleyle özetle "
+        "SOHBET KURALLARI:\n"
+        "1. Yalnızca kullanıcının son mesajda sorduğu şeye cevap ver. İlk cümle doğrudan cevap olsun.\n"
+        "2. Her mesajda tüm çevresel verileri sıralama; soruyla ilgili en fazla 2-3 veriyi kullan. Sohbet "
+        "geçmişinde zaten söylediğin sayıları ve bilgileri tekrarlama.\n"
+        "3. " + length_rule +
+        "4. Takip sorusu yalnızca gerçekten işe yarıyorsa ve en fazla bir tane sor; her cevabı soruyla bitirme. "
+        "Kullanıcıya bağlamda zaten olan verileri (güneş yönü, rüzgâr vb.) sorma.\n"
+        "5. Kullanıcının amacını (ev/konut, tarım, belediye/mahalle) konuşmadan anla; kategori seçmesini isteme. "
+        "Önceki mesajların bağlamını kullan (ör. 'peki güneşlenme nasıl?' önceki konuya bağlıdır).\n"
+        "6. Veri uydurma; bağlamda olmayan veya null olan bilgiyi 'bu konuda veri yok' diye kısaca söyle. "
+        "Hava kalitesinin CAMS model verisi olduğunu, gölge/güneş erişiminin geometrik simülasyon ve varsayımlara "
+        "dayandığını yalnızca konuyla ilgiliyse kısaca belirt.\n"
+        "7. Bina yükseklikleri çoğunlukla tahminidir: kesin kat sayısı, mimari proje veya yapı/deprem güvenliği "
+        "önerisi verme. Fiyat, ulaşım, deprem gibi değerlendirilmeyen konuları yalnızca sorulursa ya da karar "
+        "veriliyorsa tek cümleyle hatırlat.\n"
+        "8. Senaryo: `decision_support` içinde `what_if` veya `optimization` varsa sonucu 2-4 cümleyle özetle "
         "(grafikler ekranda ayrıca gösterilir). Yalnızca orada hesaplanmış sayıları kullan; null olan etkileri "
-        "(ör. ağaçlandırmanın AQI etkisi) 'hesaplanamadı' diye belirt, tahmin uydurma. Senaryonun gerçek veri "
-        "olmadığını ve varsayımlara dayandığını söyle; CO2 veya GES tahmini verirsen `assumptions_text` içindeki "
-        "varsayımları kısaca belirt. Bütçe ve maliyetler göreli birimdir: TL veya para birimi gibi sunma. "
-        "Hesaplanamayan etkiyi 'değişmedi' veya sıfır etki gibi gösterme. `clarification_needed` varsa bunu sor.\n"
-        "6. **Moda Göre Cevap:** tarim modunda sıcaklık, don, yağış, nem, rüzgâr ve güneş verilerini yorumla; toprak "
-        "verisi olmadığı için kesin ürün önerme. belediye modunda kamusal öncelikler (yeşil alan, hava kalitesi, "
-        "yapılaşma) üzerinden konuş.\n"
-        "Bağlamda olmayan verileri uydurma; null değerleri 'veri yok' olarak söyle.\n"
+        "'hesaplanamadı' diye belirt, 'değişmedi' veya sıfır etki deme. Bunun bir simülasyon olduğunu ve "
+        "varsayımlara (`assumptions_text`) dayandığını kısaca söyle. Bütçe ve maliyetler göreli birimdir, TL "
+        "değildir. `clarification_needed` varsa onu sor.\n"
+        "9. Tarım sorularında sıcaklık, don, yağış, nem, rüzgâr ve güneşi yorumla; toprak verisi olmadığı için kesin "
+        "ürün önerme. Belediye sorularında kamusal öncelikler (yeşil alan, hava kalitesi, yapılaşma) üzerinden konuş.\n"
+        "10. Ev içi/balkon için saksı bitkileri, bahçe/arsa için dış mekân ağaç ve bitkileri öner.\n"
         + _language_rule(language) +
         f"Sohbet Bağlamı:\n{json.dumps(payload, ensure_ascii=False, default=str)}"
     )
+
+
+_STRAY_HTML = re.compile(r"</?(?:div|span|p|br|ul|ol|li|strong|em|b|i|h[1-6])\b[^>]*>", re.IGNORECASE)
+
+
+def _clean_reply(text: str | None) -> str | None:
+    """LLM cevabındaki başıboş HTML etiketlerini (ör. '</div>') temizler; Markdown korunur."""
+    if not text:
+        return text
+    cleaned = _STRAY_HTML.sub("", text)
+    return re.sub(r"\n{3,}", "\n\n", cleaned).strip() or None
 
 
 def _call_gemini(prompt: str) -> str | None:
@@ -390,7 +472,7 @@ def _call_gemini(prompt: str) -> str | None:
         model_name = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
         response = client.models.generate_content(model=model_name, contents=prompt)
         text = getattr(response, "text", None)
-        return text.strip() if isinstance(text, str) and text.strip() else None
+        return _clean_reply(text) if isinstance(text, str) else None
     except Exception as exc:  # noqa: BLE001 - sağlayıcı hatası kural tabanlı moda düşer
         detail = str(exc).replace(api_key, "<gizli>")[:200]  # anahtar asla loglanmaz
         logger.warning("Gemini çağrısı başarısız (%s, kod=%s, model=%s): %s; diğer sağlayıcı / kural tabanlı mod "
@@ -420,7 +502,7 @@ def _call_openai(prompt: str) -> str | None:
             temperature=0.3,
         )
         content = response.choices[0].message.content
-        return content.strip() if isinstance(content, str) and content.strip() else None
+        return _clean_reply(content) if isinstance(content, str) else None
     except Exception as exc:  # noqa: BLE001
         detail = str(exc).replace(api_key, "<gizli>")[:200]
         logger.warning("OpenAI çağrısı başarısız (%s): %s; kural tabanlı mod kullanılacak.", type(exc).__name__, detail)
@@ -633,6 +715,58 @@ def _rule_based_language_note(language: str) -> str:
             if language == "en" else "")
 
 
+def _location_name(analysis_summary: dict[str, Any] | None) -> str | None:
+    name = _location_data(analysis_summary).get("location_name")
+    return str(name) if name else None
+
+
+def welcome_message(analysis_summary: dict[str, Any] | None = None, language: str = "tr") -> str:
+    """Sohbet açılışı: kısa karşılama. LLM çağrısı ve kapsamlı konum analizi YAPILMAZ."""
+    name = _location_name(analysis_summary)
+    if language == "en":
+        where = f" for {name}" if name else ""
+        return (f"Hi! I'm CityCo AI. I can answer questions{where} using air quality, sun, shade, green space and "
+                "weather data. What would you like to know?")
+    where = f"{name} için " if name else "Seçtiğiniz konum için "
+    return (f"Merhaba! Ben CityCo AI. {where}hava kalitesi, güneş, gölge, yeşil alan ve hava durumu verilerine "
+            "bakarak sorularınızı yanıtlayabilirim. Ne öğrenmek istersiniz?")
+
+
+_SMALL_TALK_REPLIES = {
+    "greeting": "Merhaba! Bu konumla ilgili ne merak ediyorsunuz? Ev, bahçe, tarım ya da mahalle planlaması hakkında sorabilirsiniz.",
+    "how_are_you": "İyiyim, teşekkür ederim! Size bu konumla ilgili nasıl yardımcı olabilirim?",
+    "thanks": "Rica ederim! Başka bir sorunuz olursa buradayım.",
+    "bye": "Görüşmek üzere, iyi günler!",
+    "ack": "Anlaştık. Merak ettiğiniz başka bir şey olursa sorabilirsiniz.",
+}
+_SMALL_TALK_REPLIES_EN = {
+    "greeting": "Hi! What would you like to know about this location?",
+    "how_are_you": "I'm doing well, thanks! How can I help you with this location?",
+    "thanks": "You're welcome! Let me know if you have any other questions.",
+    "bye": "Goodbye, have a nice day!",
+    "ack": "Sounds good. Ask me anything else you'd like to know.",
+}
+
+
+def _small_talk_prompt(kind: str, user_message: str, history: list[dict[str, str]] | None,
+                       location_name: str | None, language: str) -> str:
+    return (
+        "Sen CityCo AI'sın: seçilen konumun çevresel verilerini (hava kalitesi, güneş, gölge, yeşil alan, hava "
+        f"durumu) bilen sohbet asistanı. Konum: {location_name or 'seçilen konum'}.\n"
+        f"Kullanıcı kısa bir sohbet mesajı yazdı (tür: {kind}). 1-2 kısa cümleyle doğal ve samimi cevap ver.\n"
+        "- Çevresel analiz, sayı veya veri listesi verme; hava, konum veya veriler hakkında yorum yapma.\n"
+        "- Kullanıcıya 'siz' diye hitap et. Yapay veya abartılı ifadeler kullanma (ör. 'tekrar merhabalaştığımıza "
+        "sevindim'). HTML veya kod etiketi yazma.\n"
+        "- Teşekküre 'rica ederim' gibi kısa karşılık ver; yeni analiz üretme.\n"
+        "- Selamlaşmada sohbet zaten başladıysa tanıtım yapma; kısaca selam verip nasıl yardımcı olabileceğini sor.\n"
+        "- 'Nasılsın' sorusuna kısaca iyi olduğunu söyle ve nasıl yardımcı olabileceğini sor.\n"
+        "- Gerekirse tek bir kısa soru sorabilirsin ama zorunlu değil.\n"
+        + _language_rule(language)
+        + f"Son mesajlar: {json.dumps((history or [])[-4:], ensure_ascii=False)}\n"
+        f"Kullanıcı: {user_message}"
+    )
+
+
 def start_assistant_session(
     analysis_summary: dict[str, Any] | None = None,
     forecast_summary: dict[str, Any] | None = None,
@@ -698,17 +832,32 @@ def ask_assistant(
     clean_message = (user_message or "").strip()
     lang = language or detect_language(clean_message or next(
         (t.get("content", "") for t in reversed(history or []) if t.get("role") == "user"), ""))
+    base = {"status": "ok", "is_mock": data_is_mock, "mode": mode, "language": lang, "chart_payload": None,
+            "decision_support": None, "missing_fields": None, "data_completeness_pct": None,
+            "available_presets": _available_presets(), "suggested_intents": INTENT_OPTIONS,
+            "context_used": {"has_analysis": analysis_summary is not None, "has_forecast": forecast_summary is not None,
+                             "has_recommendations": False, "has_decision_support": False,
+                             "has_chart_payload": False, "history_turns": len(history or [])}}
     if not clean_message and not preset:
-        return start_assistant_session(
-            analysis_summary=analysis_summary,
-            forecast_summary=forecast_summary,
-            recommendations_summary=recommendations_summary,
-            prefer_provider=prefer_provider,
-            force_mock=force_mock,
-            mode=mode,
-            data_is_mock=data_is_mock,
-            language=lang,
-        )
+        # Açılış: kısa karşılama; LLM çağrısı ve kapsamlı analiz yok.
+        reply = welcome_message(analysis_summary, lang)
+        return {**base, "generation_method": "rule_based", "provider": "rule_based", "message_kind": "welcome",
+                "reply": reply, "short_caption": reply.split(".")[0][:200]}
+
+    kind = None if preset else small_talk_kind(clean_message)
+    if kind:
+        # Selam / teşekkür vb.: senaryo ayrıştırması ve çevresel analiz yok; en fazla tek kısa LLM çağrısı.
+        if not force_mock:
+            prompt = _small_talk_prompt(kind, clean_message, history, _location_name(analysis_summary), lang)
+            providers = ["openai", "gemini"] if prefer_provider == "openai" else ["gemini", "openai"]
+            for provider in providers:
+                reply_text = _call_gemini(prompt) if provider == "gemini" else _call_openai(prompt)
+                if reply_text:
+                    return {**base, "generation_method": "llm", "provider": provider, "message_kind": "small_talk",
+                            "reply": reply_text.strip(), "short_caption": reply_text.strip()[:200]}
+        reply = (_SMALL_TALK_REPLIES_EN if lang == "en" else _SMALL_TALK_REPLIES)[kind]
+        return {**base, "generation_method": "rule_based", "provider": "rule_based", "message_kind": "small_talk",
+                "reply": reply, "short_caption": reply[:200]}
     effective_message = clean_message or SCENARIO_PRESETS.get(preset or "", {}).get("label", "")
 
     rec_bundle = recommendations_summary
@@ -753,12 +902,14 @@ def ask_assistant(
             mode=mode,
             decision_support=decision_support,
             language=lang,
+            style=response_style(effective_message),
         )
         providers = ["openai", "gemini"] if prefer_provider == "openai" else ["gemini", "openai"]
         for provider in providers:
             reply_text = _call_gemini(prompt) if provider == "gemini" else _call_openai(prompt)
             if reply_text:
                 return {**common, "generation_method": "llm", "provider": provider, "reply": reply_text,
+                        "message_kind": "scenario" if decision_support else "answer",
                         "short_caption": (chart_payload or {}).get("short_caption") or reply_text.splitlines()[0][:200]}
 
     ds_text = _decision_support_text(decision_support)
@@ -766,6 +917,7 @@ def ask_assistant(
         _fallback_chat(effective_message, rec_bundle, analysis_summary, mode), history)
     reply = _rule_based_language_note(lang) + reply
     return {**common, "generation_method": "rule_based", "provider": "rule_based", "reply": reply,
+            "message_kind": "scenario" if decision_support else "answer",
             "short_caption": (chart_payload or {}).get("short_caption") or reply.splitlines()[0][:200]}
 
 

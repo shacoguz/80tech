@@ -110,13 +110,14 @@ async def get_recommendations(
     longitude: Longitude,
     mode: Annotated[Mode, Query(description="konut | tarim | belediye")] = "konut",
     max_items: Annotated[int, Query(ge=1, le=10)] = 5,
+    llm: Annotated[bool, Query(description="false: LLM çağrılmaz, kural tabanlı öneriler (ör. yalnızca EcoRisk için)")] = True,
     client: httpx.AsyncClient = Depends(get_http_client),
     settings: Settings = Depends(get_settings),
 ) -> dict[str, Any]:
     ctx = await _context(latitude, longitude, mode, client, settings)
     rec_mod = ctx["recommendations_module"]
     bundle = await asyncio.to_thread(
-        rec_mod.generate_recommendations, ctx["analysis"], ctx["trend"], max_items, "auto", False, mode,
+        rec_mod.generate_recommendations, ctx["analysis"], ctx["trend"], max_items, "auto", not llm, mode,
         bool(ctx["profile"]["meta"]["is_mock"]))
     zone = _zone(ctx["analysis"])
     return {

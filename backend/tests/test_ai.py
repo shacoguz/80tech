@@ -236,7 +236,9 @@ def test_different_coordinates_give_different_results(profiles):
 def test_chat_grounded_and_cached(profiles):
     c = client()
     first = c.post("/api/assistant/chat", json={"latitude": LAT, "longitude": LON, "message": ""}).json()
-    assert first["generation_method"] == "rule_based" and "AQI 64" in first["reply"]
+    # Açılış: kısa karşılama, LLM çağrısı ve kapsamlı veri listesi yok.
+    assert first["generation_method"] == "rule_based" and first["message_kind"] == "welcome"
+    assert "AQI" not in first["reply"] and len(first["reply"].split()) < 40
     second = c.post("/api/assistant/chat", json={"latitude": LAT, "longitude": LON, "mode": "konut",
                                                  "message": "Balkona ne ekleyebilirim?",
                                                  "history": [{"role": "assistant", "content": first["reply"]}]}).json()

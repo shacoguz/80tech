@@ -1,0 +1,115 @@
+@import "tailwindcss";
+
+:root {
+  --city-white: #ffffff;
+  --city-surface: #f4fbf8;
+  --city-green: #0f9d58;
+  --city-green-dark: #065f46;
+  --city-blue: #1a73e8;
+  --city-blue-dark: #0d47a1;
+  --city-ink: #0f172a;
+  --city-muted: #475569;
+  --city-border: #bfdbfe;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  margin: 0;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  background-color: var(--city-white);
+  color: var(--city-ink);
+  overflow-x: hidden;
+}
+
+.cityco-stage-track {
+  position: relative;
+  min-height: 195vh;
+}
+
+.cityco-sticky-viewport {
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  width: 100%;
+  overflow: hidden;
+}
+
+.cityco-hero-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 15;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  will-change: transform, opacity, filter;
+}
+
+.cityco-hero-scrim {
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(180deg, rgba(6, 22, 42, 0.44) 0%, rgba(7, 36, 46, 0.34) 48%, rgba(5, 17, 34, 0.56) 100%),
+    radial-gradient(circle at 50% 42%, rgba(16, 185, 129, 0.12), rgba(29, 78, 216, 0.16));
+  pointer-events: none;
+}
+
+.cityco-map-layer {
+  position: relative;
+  z-index: 20;
+  min-height: 100vh;
+  background: linear-gradient(180deg, rgba(240, 253, 244, 0.99) 0%, rgba(239, 246, 255, 1) 100%);
+  border-top: 2px solid var(--city-border);
+  box-shadow: 0 -24px 60px rgba(13, 71, 161, 0.16);
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  .cityco-stage-track {
+    min-height: auto;
+  }
+
+  .cityco-sticky-viewport {
+    position: relative;
+    height: auto;
+    overflow: visible;
+  }
+
+  .cityco-hero-layer,
+  .cityco-map-layer {
+    position: relative;
+    transform: none !important;
+    opacity: 1 !important;
+    filter: none !important;
+  }
+}
+/* Harita lisans satırı (MapLibre attribution) sol alta alınır: sağ alttaki "Seçilen Koordinat" kutusunun altında
+   kalıp kesilmesin ve okunabilir olsun. */
+.cityco-map-frame .maplibregl-ctrl-bottom-right {
+  right: auto;
+  left: 0;
+}
+
+.cityco-map-frame .maplibregl-ctrl-attrib {
+  margin: 0 0 6px 6px !important;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.85);
+  font-size: 11px;
+}
+
+/* CityMap3D kök öğesinde satır içi min-height: 520px var; çerçeve daha kısaysa haritanın alt kısmı (lisans satırı,
+   koordinat kutusu) kesiliyordu. Harita çerçevenin yüksekliğine uyar; MapLibre kendi ResizeObserver'ı ile yeniden boyutlanır. */
+.cityco-map-host > div,
+.cityco-map-host .maplibregl-map {
+  min-height: 0 !important;
+  height: 100% !important;
+}

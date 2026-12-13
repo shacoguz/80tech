@@ -234,3 +234,60 @@ def test_backend_env_llm_key_wins_over_stale_shell_variable(tmp_path, monkeypatc
     assert os.environ["GEMINI_API_KEY"] == "from-dotenv" and os.environ["GEMINI_MODEL"] == "m-dotenv"
     assert os.environ["OTHER_SETTING"] == "shell"   # non-LLM variables: real environment still wins
     monkeypatch.delenv("OTHER_SETTING")
+
+
+# ------------------------------------------------------------------ doğal sohbet davranışı
+
+
+def test_small_talk_gets_short_reply_without_analysis_or_scenario(profiles):
+    for msg, kind in (("Merhaba", "greeting"), ("Nasılsın?", "how_are_you"), ("Teşekkür ederim.", "thanks")):
+        body = chat(message=msg).json()
+        assert body["message_kind"] == "small_talk" and body["decision_support"] is None
+        assert body["chart_payload"] is None and "AQI" not in body["reply"] and len(body["reply"].split()) < 30
+    assert assistant.small_talk_kind("Merhaba, hava nasıl?") is None
+    assert assistant.small_talk_kind("selam, ev almak istiyorum") is None
+
+
+def test_small_talk_and_plain_questions_make_no_scenario_llm_call(profiles, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-not-a-real-key")
+    prompts = []
+    monkeypatch.setattr(assistant, "_call_gemini", lambda prompt: prompts.append(prompt) or "Kısa cevap.")
+    for msg in ("Merhaba", "Teşekkürler", "Burada ev almayı düşünüyorum.", "Peki güneşlenme nasıl?"):
+        assert chat(message=msg).json()["generation_method"] == "llm"
+    assert len(prompts) == 4 and not any("senaryo ayrıştırıcısı" in p for p in prompts)
+    prompts.clear()
+    body = chat(message="300 ağaç dikersek ne olur?").json()
+    assert any("senaryo ayrıştırıcısı" in p for p in prompts) and body["message_kind"] == "scenario"
+
+
+def test_chat_prompt_asks_for_natural_length_and_detail_only_on_request(profiles, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-not-a-real-key")
+    prompts = []
+    monkeypatch.setattr(assistant, "_call_gemini", lambda prompt: prompts.append(prompt) or "Cevap.")
+    chat(message="Güneşlenme nasıl?")
+    assert "1-3 cümle" in prompts[-1] and "50-120 kelime" in prompts[-1]
+    chat(message="Bu konumun detaylı analizini yapar mısın?")
+    assert "ayrıntılı analiz istedi" in prompts[-1]
+    assert "kesin kat sayısı" in prompts[-1]
+
+
+def test_welcome_does_not_call_llm(profiles, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-not-a-real-key")
+    monkeypatch.setattr(assistant, "_call_gemini", lambda prompt: (_ for _ in ()).throw(AssertionError("LLM çağrıldı")))
+    body = chat(message="").json()
+    assert body["message_kind"] == "welcome" and body["reply"].startswith("Merhaba")
+
+
+def test_recommendations_llm_false_makes_no_llm_call(profiles, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-not-a-real-key")
+    import recommendations
+    called = []
+    monkeypatch.setattr(recommendations, "_call_gemini", lambda prompt: called.append(prompt) or None)
+    body = client().get("/api/recommendations", params={"latitude": LAT, "longitude": LON, "llm": "false"}).json()
+    assert not called and body["generation_method"] == "rule_based"
+    assert body["eco_risk"]["eco_risk_score"] is not None
+
+
+def test_llm_reply_stray_html_tags_are_removed():
+    assert assistant._clean_reply("Hava temiz görünüyor.</div>") == "Hava temiz görünüyor."
+    assert assistant._clean_reply("**Kalın** metin\n- madde") == "**Kalın** metin\n- madde"
