@@ -21,6 +21,7 @@ from services import ai_adapter
 from services.http_client import UpstreamError, get_http_client
 
 router = APIRouter(prefix="/api", tags=["ai"])
+scenario_router = APIRouter(prefix="/api/v1/ai", tags=["ai"])
 
 Mode = Literal["konut", "tarim", "belediye"]
 PREDICT_HORIZON_STEPS = 6
@@ -156,9 +157,31 @@ class ChatTurn(BaseModel):
 class ChatRequest(BaseModel):
     latitude: float = Field(..., ge=-90, le=90)
     longitude: float = Field(..., ge=-180, le=180)
-    mode: Mode = "konut"
+    mode: Mode | None = Field(None, description="konut | tarim | belediye; omitted = inferred from the conversation")
     message: str = Field("", max_length=2000, description="Empty = opening summary")
     history: list[ChatTurn] = Field(default_factory=list, max_length=20)
+    preset: str | None = Field(None, max_length=40, description="Optional scenario preset id (available_presets)")
+    budget_units: float = Field(100.0, gt=0, le=100000, description="Relative budget units for optimisation")
+
+
+def _resolve_mode(requested: str | None, message: str, history: list[dict[str, str]], assistant) -> tuple[str, str]:
+    if requested:
+        return requested, "request"
+    inferred = assistant.infer_mode(message, history)
+    return (inferred, "inferred") if inferred else ("konut", "default")
+
+
+def _chat_payload(ctx: dict[str, Any], assistant, rec_mod, *, message: str, history: list[dict[str, str]],
+                  mode: str, preset: str | None, budget_units: float) -> dict[str, Any]:
+    """Shared by /api/assistant/chat and /api/v1/ai/scenario: real location record, never sample data."""
+    is_mock = bool(ctx["profile"]["meta"]["is_mock"])
+    rule_recs = rec_mod.generate_recommendations(ctx["analysis"], ctx["trend"], 3, "auto", True, mode, is_mock)
+    reply = assistant.ask_assistant(
+        message, history, ctx["analysis"], ctx["trend"], rule_recs, "auto", False, mode, is_mock,
+        records=[ctx["record"]], preset=preset, budget_units=budget_units,
+        cams_forecast=ctx["series"]["forecast"] or None)
+    reply.pop("recommendations_summary", None)
+    return reply
 
 
 @router.post("/assistant/chat", summary="AI assistant grounded in the selected location's data")
@@ -167,21 +190,78 @@ async def assistant_chat(
     client: httpx.AsyncClient = Depends(get_http_client),
     settings: Settings = Depends(get_settings),
 ) -> dict[str, Any]:
-    ctx = await _context(body.latitude, body.longitude, body.mode, client, settings)
     _, _, rec_mod, assistant = ai_adapter.load_ai_modules()
-    is_mock = bool(ctx["profile"]["meta"]["is_mock"])
-    rule_recs = rec_mod.generate_recommendations(ctx["analysis"], ctx["trend"], 3, "auto", True, body.mode, is_mock)
-    reply = await asyncio.to_thread(
-        assistant.ask_assistant, body.message, [t.model_dump() for t in body.history], ctx["analysis"],
-        ctx["trend"], rule_recs, "auto", False, body.mode, is_mock)
-    reply.pop("recommendations_summary", None)
+    history = [t.model_dump() for t in body.history]
+    mode, mode_source = _resolve_mode(body.mode, body.message, history, assistant)
+    ctx = await _context(body.latitude, body.longitude, mode, client, settings)
+    reply = await asyncio.to_thread(_chat_payload, ctx, assistant, rec_mod, message=body.message, history=history,
+                                    mode=mode, preset=body.preset, budget_units=body.budget_units)
+    simulated = bool((reply.get("decision_support") or {}).get("what_if"))
     return {
-        "meta": _meta(ctx["profile"]),
+        "meta": _meta(ctx["profile"], simulated=simulated),
         "location": _location(body.latitude, body.longitude, ctx["record"]),
-        "mode": body.mode,
         **reply,
+        "mode": mode,
+        "mode_source": mode_source,
         "data_reliability": ctx["reliability"],
-        "details": {"profile_from_cache": ctx["from_cache"]},
+        "details": {"profile_from_cache": ctx["from_cache"],
+                    "scenario_note": ("chart_payload/decision_support yalnızca mesaj bir senaryo veya bütçe sorusu "
+                                      "içerdiğinde dolar; senaryolar gerçek verileri değiştirmez.")},
+    }
+
+
+# ---------------------------------------------------------------------- scenario (natural language)
+
+
+class ScenarioRequest(BaseModel):
+    latitude: float = Field(..., ge=-90, le=90)
+    longitude: float = Field(..., ge=-180, le=180)
+    prompt: str = Field("", max_length=2000, description="Natural-language scenario, e.g. '300 ağaç dikilirse'")
+    preset: str | None = Field(None, max_length=40)
+    mode: Mode | None = None
+    history: list[ChatTurn] = Field(default_factory=list, max_length=20)
+    budget_units: float = Field(100.0, gt=0, le=100000)
+
+    @model_validator(mode="after")
+    def prompt_or_preset(self):
+        if not self.prompt.strip() and not self.preset:
+            raise ValueError("give a 'prompt' or a 'preset'")
+        return self
+
+
+@scenario_router.post("/scenario", summary="Natural-language intervention scenario on the selected location's real data")
+async def ai_scenario(
+    body: ScenarioRequest,
+    client: httpx.AsyncClient = Depends(get_http_client),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    _, _, rec_mod, assistant = ai_adapter.load_ai_modules()
+    if body.preset and body.preset not in assistant.SCENARIO_PRESETS:
+        raise _invalid(f"unknown preset '{body.preset}'; valid: {', '.join(assistant.SCENARIO_PRESETS)}")
+    history = [t.model_dump() for t in body.history]
+    mode, mode_source = _resolve_mode(body.mode, body.prompt, history, assistant)
+    ctx = await _context(body.latitude, body.longitude, mode, client, settings)
+    reply = await asyncio.to_thread(_chat_payload, ctx, assistant, rec_mod, message=body.prompt, history=history,
+                                    mode=mode, preset=body.preset, budget_units=body.budget_units)
+    ds = reply.get("decision_support")
+    return {
+        "meta": _meta(ctx["profile"], simulated=bool((ds or {}).get("what_if"))),
+        "location": _location(body.latitude, body.longitude, ctx["record"]),
+        **reply,
+        "mode": mode,
+        "mode_source": mode_source,
+        "scenario_detected": ds is not None,
+        "data_reliability": ctx["reliability"],
+        "details": {
+            "profile_from_cache": ctx["from_cache"],
+            "relation_to_simulate": ("/api/simulate yalnızca açık değişken değişikliklerini (aqi, pm25, ...) alır; "
+                                     "bu uç doğal dil veya preset'i ayrıştırır ve aynı EcoRisk formülünü kullanır."),
+            "limitations": [
+                "Ağaçlandırma, GES, trafik kapatma ve yeşil çatının yerel hava kalitesi etkisi hesaplanmaz (null).",
+                "CO2 ve GES üretimi açık varsayımlara dayalı kaba tahminlerdir (assumptions).",
+                "Senaryolar gerçek konum verilerini ve önbelleği değiştirmez.",
+            ],
+        },
     }
 
 

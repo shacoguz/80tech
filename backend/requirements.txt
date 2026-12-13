@@ -7,5 +7,8 @@ pyproj>=3.6
 # AI modülü (ai/) - /api/recommendations, /api/assistant/chat, /api/simulate
 pandas>=2.2
 python-dotenv>=1.0.1
-# İsteğe bağlı LLM istemcileri (anahtar yoksa kural tabanlı mod çalışır):
-#   pip install google-genai openai
+# LLM istemcisi: Gemini (assistant.py: from google import genai; Client.models.generate_content).
+# google-genai 3.9.0 ile gerçek anahtarla doğrulandı. Anahtar yoksa / çağrı başarısızsa kural tabanlı mod çalışır.
+google-genai>=1.0.0
+# İsteğe bağlı OpenAI yedeği (kurulu değilse atlanır):
+#   pip install openai

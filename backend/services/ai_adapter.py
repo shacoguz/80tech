@@ -8,6 +8,8 @@ separately named fields and are never passed to the predictor as history.
 
 from __future__ import annotations
 
+import logging
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -21,14 +23,24 @@ AI_DIR = Path(__file__).resolve().parents[2] / "ai"
 BACKEND_ENV = Path(__file__).resolve().parents[1] / ".env"
 
 
-def _load_env_file() -> None:
-    """LLM keys (GEMINI_API_KEY / OPENAI_API_KEY) from backend/.env; real environment variables win."""
-    try:
-        from dotenv import load_dotenv  # noqa: PLC0415
+LLM_ENV_KEYS = ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GEMINI_MODEL", "OPENAI_API_KEY", "OPENAI_MODEL")
 
-        load_dotenv(BACKEND_ENV, override=False)
+
+def _load_env_file() -> None:
+    """backend/.env. LLM settings (LLM_ENV_KEYS) in .env are authoritative: a stale shell variable (e.g. an old
+    $env:GEMINI_API_KEY in the terminal that starts uvicorn) must not silently replace the key in .env.
+    Other variables: real environment variables win. Values are never logged."""
+    try:
+        from dotenv import dotenv_values, load_dotenv  # noqa: PLC0415
     except ImportError:
-        pass
+        return
+    load_dotenv(BACKEND_ENV, override=False)
+    for key, value in dotenv_values(BACKEND_ENV).items():
+        if key in LLM_ENV_KEYS and value:
+            if os.environ.get(key) not in (None, value):
+                logging.getLogger("cityco.backend").warning(
+                    "%s ortam değişkeni backend/.env değerinden farklı; backend/.env değeri kullanılıyor.", key)
+            os.environ[key] = value
 
 
 _load_env_file()
